@@ -121,6 +121,8 @@ fun WebVpnScreen(
             if (summary.isBlank && !isLoginMode) {
                 blankDetected = true
                 diagDismissed = false
+            } else if (!summary.isBlank) {
+                blankDetected = false
             }
         }
     }
@@ -229,13 +231,25 @@ fun WebVpnScreen(
                     } else {
                         TextButton(
                             onClick = {
+                                blankDetected = true
+                                diagDismissed = false
+                                webViewRef?.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
+                                    domDiagText = formatDomDiagnostic(raw).text
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("诊断", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = {
                                 try {
                                     val urlToOpen = currentPageUrl.ifBlank { targetUrl }
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)))
                                 } catch (_: Exception) {
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                         ) {
                             Text("浏览器", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -247,7 +261,7 @@ fun WebVpnScreen(
                                 diagDismissed = false
                                 webViewRef?.reload()
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                         ) {
                             Text("刷新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -283,6 +297,8 @@ fun WebVpnScreen(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
+                            // Enable temporary DevTools inspection on test build (turn off before final release)
+                            WebView.setWebContentsDebuggingEnabled(true)
                             configureWebView(this, isPlatformPage = !isLoginMode)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -708,18 +724,45 @@ private fun buildDomDiagnosticJs(): String {
             var b = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
             var children = document.body ? document.body.children.length : -1;
             var htmlLen = document.documentElement ? document.documentElement.innerHTML.length : -1;
-            var rootEl = document.querySelector('#app, #root, [data-v-app]');
+            var rootEl = document.querySelector('#app, #root, [data-v-app]') || document.body.firstElementChild;
             var rootLen = rootEl ? (rootEl.innerHTML || '').length : -1;
-            var scripts = document.querySelectorAll('script[src]').length;
+            var rootInfo = 'none';
+            if (rootEl) {
+              var rr = rootEl.getBoundingClientRect();
+              var rc = getComputedStyle(rootEl);
+              rootInfo = rootEl.tagName + (rootEl.id ? '#' + rootEl.id : '') +
+                ' ' + Math.round(rr.left) + ',' + Math.round(rr.top) + ' ' + Math.round(rr.width) + 'x' + Math.round(rr.height) +
+                ' op=' + rc.opacity + ' vis=' + rc.visibility + ' disp=' + rc.display + ' ov=' + rc.overflow + ' bg=' + rc.backgroundColor;
+            }
+            var cx = Math.floor(window.innerWidth / 2);
+            var cy = Math.floor(window.innerHeight / 2);
+            var hit = document.elementFromPoint(cx, cy);
+            var hitInfo = 'none';
+            if (hit) {
+              var hc = getComputedStyle(hit);
+              hitInfo = hit.tagName + (hit.id ? '#' + hit.id : '') +
+                (hit.className && typeof hit.className === 'string' ? '.' + hit.className.trim().split(/\s+/).slice(0,2).join('.') : '') +
+                ' bg=' + hc.backgroundColor + ' op=' + hc.opacity + ' z=' + hc.zIndex;
+            }
+            var h1 = document.querySelector('h1, h2, .el-card, main, [class*="model"]');
+            var h1Info = 'none';
+            if (h1) {
+              var hr = h1.getBoundingClientRect();
+              var h1c = getComputedStyle(h1);
+              h1Info = h1.tagName + ' ' + Math.round(hr.left) + ',' + Math.round(hr.top) + ' ' + Math.round(hr.width) + 'x' + Math.round(hr.height) + ' op=' + h1c.opacity + ' vis=' + h1c.visibility;
+            }
             return JSON.stringify({
               url: u,
               title: t,
+              vp: window.innerWidth + 'x' + window.innerHeight + ' scroll=' + (document.body ? document.body.scrollWidth + 'x' + document.body.scrollHeight : ''),
               textLen: b.length,
               textHead: b.slice(0, 60),
               children: children,
               rootLen: rootLen,
-              htmlLen: htmlLen,
-              scripts: scripts
+              rootInfo: rootInfo,
+              hitInfo: hitInfo,
+              h1Info: h1Info,
+              htmlLen: htmlLen
             });
           } catch (e) {
             return JSON.stringify({ err: String(e) });
@@ -733,7 +776,6 @@ private fun formatDomDiagnostic(rawJsResult: String?): DomDiagnosticSummary {
         return DomDiagnosticSummary("DOM: 读取为空", isBlank = false)
     }
     return try {
-        // evaluateJavascript wraps string return values in JSON quotes
         val unquoted = if (rawJsResult.startsWith("\"")) {
             JSONObject("{\"v\":$rawJsResult}").optString("v", rawJsResult)
         } else {
@@ -745,21 +787,25 @@ private fun formatDomDiagnostic(rawJsResult: String?): DomDiagnosticSummary {
             return DomDiagnosticSummary("DOM异常: $err", isBlank = true)
         }
         val fullUrl = obj.optString("url", "")
-        val shortUrl = fullUrl.substringAfter("webvpn.hfut.edu.cn").take(80).ifBlank { fullUrl.take(80) }
+        val shortUrl = fullUrl.substringAfter("webvpn.hfut.edu.cn").take(76).ifBlank { fullUrl.take(76) }
         val title = obj.optString("title", "")
+        val vp = obj.optString("vp", "")
         val textLen = obj.optInt("textLen", 0)
         val textHead = obj.optString("textHead", "")
-        val children = obj.optInt("children", -1)
         val rootLen = obj.optInt("rootLen", -1)
-        val htmlLen = obj.optInt("htmlLen", -1)
-        val scripts = obj.optInt("scripts", 0)
+        val rootInfo = obj.optString("rootInfo", "")
+        val hitInfo = obj.optString("hitInfo", "")
+        val h1Info = obj.optString("h1Info", "")
         val text = buildString {
             appendLine("URL: $shortUrl")
-            appendLine("标题: ${title.ifBlank { "(空)" }} | textLen=$textLen | children=$children | rootLen=$rootLen")
-            append("htmlLen=$htmlLen | scripts=$scripts")
+            appendLine("标题: ${title.ifBlank { "(空)" }} | vp=$vp")
+            appendLine("textLen=$textLen | rootLen=$rootLen")
+            appendLine("root: $rootInfo")
+            appendLine("centerHit: $hitInfo")
+            append("firstNode: $h1Info")
             if (textHead.isNotBlank()) {
                 appendLine()
-                append("正文前段: $textHead")
+                append("text: $textHead")
             }
         }
         DomDiagnosticSummary(text = text, isBlank = textLen < 5)
