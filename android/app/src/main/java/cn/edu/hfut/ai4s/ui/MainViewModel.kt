@@ -8,7 +8,9 @@ import cn.edu.hfut.ai4s.data.ChatMessage
 import cn.edu.hfut.ai4s.data.SecureStore
 import cn.edu.hfut.ai4s.data.SessionState
 import cn.edu.hfut.ai4s.network.Ai4sClient
+import cn.edu.hfut.ai4s.network.AppUpdateInfo
 import cn.edu.hfut.ai4s.network.ModelsTestResult
+import cn.edu.hfut.ai4s.network.UpdateChecker
 import cn.edu.hfut.ai4s.proxy.ProxyForegroundService
 import cn.edu.hfut.ai4s.proxy.ProxyRuntime
 import kotlinx.coroutines.delay
@@ -39,6 +41,10 @@ data class MainUiState(
     val chatError: String? = null,
     val isTestingKey: Boolean = false,
     val keyTestResult: ModelsTestResult? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateInfo: AppUpdateInfo? = null,
+    val updateCheckError: String? = null,
+    val updateBannerDismissed: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -73,6 +79,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ProxyRuntime.updateSession(SessionState.EXPIRED)
                 }
             }
+        }
+
+        // Silent update check on startup
+        viewModelScope.launch {
+            delay(1500)
+            checkForUpdates(silent = true)
         }
 
         // Background keepalive every 8 minutes while app is alive
@@ -398,6 +410,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearProxyLogs() {
         ProxyRuntime.clearLogs()
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_ui.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isCheckingUpdate = true, updateCheckError = if (silent) it.updateCheckError else null) }
+            val result = UpdateChecker.checkForUpdates()
+            result.onSuccess { info ->
+                _ui.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        updateInfo = info,
+                        updateCheckError = null,
+                        updateBannerDismissed = if (!silent && info.hasUpdate) false else it.updateBannerDismissed
+                    )
+                }
+                if (!silent) {
+                    if (info.hasUpdate) {
+                        showToast("发现新版本 v${info.latestVersion}")
+                    } else {
+                        showToast("当前已是最新版本 v${info.currentVersion}")
+                    }
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        updateCheckError = if (silent) null else (err.message ?: "检查更新失败")
+                    )
+                }
+                if (!silent) {
+                    showToast(err.message ?: "检查更新失败，请稍后重试")
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _ui.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun showToast(msg: String) {

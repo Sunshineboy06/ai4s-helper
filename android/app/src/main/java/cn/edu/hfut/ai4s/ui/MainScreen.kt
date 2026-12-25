@@ -89,6 +89,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.hfut.ai4s.BuildConfig
 import cn.edu.hfut.ai4s.R
 import cn.edu.hfut.ai4s.data.AppConstants
 import cn.edu.hfut.ai4s.data.ChatMessage
@@ -170,15 +171,28 @@ fun HfutAi4sApp(
                 .background(skyBrush)
                 .padding(innerPadding)
         ) {
-            when (ui.selectedTab) {
-                0 -> ChatTab(ui = ui, runtime = runtime, vm = viewModel)
-                1 -> ProxyTab(
-                    ui = ui,
-                    runtime = runtime,
-                    vm = viewModel,
-                    onRequestNotificationPermission = onRequestNotificationPermission
-                )
-                else -> SetupTab(ui = ui, runtime = runtime, vm = viewModel)
+            Column(modifier = Modifier.fillMaxSize()) {
+                val update = ui.updateInfo
+                if (update != null && update.hasUpdate && !ui.updateBannerDismissed) {
+                    UpdateAvailableBanner(
+                        latestVersion = update.latestVersion,
+                        notes = update.notes,
+                        downloadUrl = update.downloadUrl,
+                        onDismiss = { viewModel.dismissUpdateBanner() }
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (ui.selectedTab) {
+                        0 -> ChatTab(ui = ui, runtime = runtime, vm = viewModel)
+                        1 -> ProxyTab(
+                            ui = ui,
+                            runtime = runtime,
+                            vm = viewModel,
+                            onRequestNotificationPermission = onRequestNotificationPermission
+                        )
+                        else -> SetupTab(ui = ui, runtime = runtime, vm = viewModel)
+                    }
+                }
             }
         }
     }
@@ -967,6 +981,55 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
             }
         }
 
+        // Version & Update Card
+        GlassSectionCard(
+            title = "应用版本与更新",
+            trailing = {
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BrandBlue
+                )
+            }
+        ) {
+            val info = ui.updateInfo
+            val statusText = when {
+                ui.isCheckingUpdate -> "正在检查最新版本…"
+                info != null && info.hasUpdate ->
+                    "发现新版本 v${info.latestVersion}${info.pubDate?.let { "（$it）" } ?: ""}" +
+                        if (info.notes.isNotBlank()) "\n${info.notes}" else ""
+                info != null -> "当前已是最新版本 v${info.currentVersion}（与桌面端共用同一更新通道）"
+                ui.updateCheckError != null -> ui.updateCheckError!!
+                else -> "启动时自动静默检查更新，也可以随时点击下方手动检查。"
+            }
+            Text(
+                text = statusText,
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                color = if (info?.hasUpdate == true) OkGreen else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { vm.checkForUpdates(silent = false) },
+                    enabled = !ui.isCheckingUpdate,
+                    shape = RoundedCornerShape(99.dp)
+                ) {
+                    Text(if (ui.isCheckingUpdate) "检查中…" else "检查更新", fontSize = 12.5.sp)
+                }
+                if (info != null && info.hasUpdate) {
+                    Button(
+                        onClick = { openUrl(context, info.downloadUrl) },
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text("下载 v${info.latestVersion} APK", fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
         // Alumni Card: Learning OS
         Card(
             shape = RoundedCornerShape(22.dp),
@@ -1014,6 +1077,65 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                     ) {
                         Text("官网", fontSize = 12.5.sp)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    latestVersion: String,
+    notes: String,
+    downloadUrl: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = OkGreenWash
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "发现新版本 v$latestVersion",
+                    color = OkGreen,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+                if (notes.isNotBlank()) {
+                    Text(
+                        text = notes,
+                        color = OkGreen.copy(alpha = 0.88f),
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { openUrl(context, downloadUrl) },
+                    shape = RoundedCornerShape(99.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                ) {
+                    Text("下载更新", fontSize = 12.sp)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("稍后", fontSize = 12.sp, color = OkGreen)
                 }
             }
         }

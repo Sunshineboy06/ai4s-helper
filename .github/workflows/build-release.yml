@@ -115,18 +115,33 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Generate release keystore (ephemeral if secret unset)
+      - name: Prepare Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -v \
-            -keystore android/release.keystore \
-            -storepass hfutai4s2026 \
-            -keypass hfutai4s2026 \
-            -alias hfut_ai4s \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=HFUT AI4S Community, O=HFUT, C=CN"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Using persistent release keystore from GitHub Secrets (supports seamless in-place upgrades)."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral keystore for this build. Configure it in repo Secrets to allow in-place APK upgrades."
+            keytool -genkeypair -v \
+              -keystore android/release.keystore \
+              -storepass "${ANDROID_KEYSTORE_PASSWORD:-hfutai4s2026}" \
+              -keypass "${ANDROID_KEY_PASSWORD:-hfutai4s2026}" \
+              -alias "${ANDROID_KEY_ALIAS:-hfut_ai4s}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=HFUT AI4S Community, O=HFUT, C=CN"
+          fi
 
       - name: Build Android Release APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Collect APK artifact
