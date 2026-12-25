@@ -257,7 +257,7 @@ fun WebVpnScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                             webViewRef = this
-                            configureWebView(this)
+                            configureWebView(this, allowWideZoom = !isLoginMode)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     loadProgress = newProgress
@@ -320,7 +320,17 @@ fun WebVpnScreen(
                                     super.onPageCommitVisible(view, url)
                                     val u = url.orEmpty().lowercase()
                                     if (isCasLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = false
+                                            loadWithOverviewMode = false
+                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
+                                    } else if (!isLoginMode && u.contains("webvpn.hfut.edu.cn") && !isAuthOrLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = false
+                                        }
+                                        view?.evaluateJavascript(buildPlatformMobileFixJs(), null)
                                     }
                                 }
 
@@ -332,10 +342,18 @@ fun WebVpnScreen(
                                     }
                                     val u = url.orEmpty().lowercase()
                                     if (isCasLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = false
+                                            loadWithOverviewMode = false
+                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
                                     } else if (!isLoginMode && u.contains("webvpn.hfut.edu.cn") && !isAuthOrLoginUrl(u)) {
-                                        statusTip = "查看额度与复制你的 sk- 密钥"
-                                        view?.evaluateJavascript(buildPlatformHeightGuardJs(), null)
+                                        view?.settings?.apply {
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = false
+                                        }
+                                        statusTip = "查看额度与复制你的 sk- 密钥（支持双指缩放）"
+                                        view?.evaluateJavascript(buildPlatformMobileFixJs(), null)
                                     }
                                     if (savedUsername.isNotBlank() &&
                                         savedPassword.isNotBlank() &&
@@ -437,7 +455,7 @@ private fun collectWebVpnCookie(upstreamUrl: String, currentPageUrl: String): St
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun configureWebView(webView: WebView) {
+private fun configureWebView(webView: WebView, allowWideZoom: Boolean) {
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
     webView.settings.apply {
@@ -445,8 +463,8 @@ private fun configureWebView(webView: WebView) {
         domStorageEnabled = true
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(false)
-        // Use real device width so both HFUT CAS and the responsive AI4S mobile layout render cleanly.
-        useWideViewPort = false
+        // Login pages stay strictly device-width; platform pages allow pinch-zooming in & out freely.
+        useWideViewPort = allowWideZoom
         loadWithOverviewMode = false
         setSupportZoom(true)
         builtInZoomControls = true
@@ -460,23 +478,38 @@ private fun configureWebView(webView: WebView) {
 }
 
 /**
- * Safety net if an OEM WebView still reports 0px height for #root / keep-alive containers.
+ * Unlocks free pinch-to-zoom (0.35x - 3.0x), makes AntD modals (e.g. "新建 API 密钥") fit & scroll
+ * cleanly on phones, and keeps a 0px height safety net for OEM WebViews.
  */
-private fun buildPlatformHeightGuardJs(): String {
+private fun buildPlatformMobileFixJs(): String {
     return """
         (function() {
           try {
+            var vp = document.querySelector('meta[name="viewport"]');
+            if (!vp) {
+              vp = document.createElement('meta');
+              vp.name = 'viewport';
+              (document.head || document.documentElement).appendChild(vp);
+            }
+            vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.35, maximum-scale=3.0, user-scalable=yes');
+
+            var st = document.getElementById('hfut-ai4s-platform-mobile-fix');
+            if (!st) {
+              st = document.createElement('style');
+              st.id = 'hfut-ai4s-platform-mobile-fix';
+              (document.head || document.documentElement).appendChild(st);
+            }
+            var extraHeight = '';
             var root = document.getElementById('root');
             if (root && root.getBoundingClientRect().height < 50 && window.innerHeight > 100) {
-              var st = document.getElementById('hfut-ai4s-height-guard');
-              if (!st) {
-                st = document.createElement('style');
-                st.id = 'hfut-ai4s-height-guard';
-                (document.head || document.documentElement).appendChild(st);
-              }
               var h = window.innerHeight + 'px';
-              st.textContent = 'html, body, #root, .runtime-keep-alive-layout-no, .runtime-keep-alive-layout-no > div { height: ' + h + ' !important; min-height: ' + h + ' !important; }';
+              extraHeight = 'html, body, #root, .runtime-keep-alive-layout-no, .runtime-keep-alive-layout-no > div { height: ' + h + ' !important; min-height: ' + h + ' !important; } ';
             }
+            st.textContent = extraHeight +
+              '.ant-modal-wrap { overflow: auto !important; -webkit-overflow-scrolling: touch !important; }' +
+              '.ant-modal { max-width: calc(100vw - 24px) !important; margin: 16px auto !important; }' +
+              '.ant-modal-content { max-height: 85vh !important; overflow-y: auto !important; }' +
+              '.ant-drawer-content-wrapper { max-width: 100vw !important; }';
           } catch (e) {}
         })();
     """.trimIndent()
