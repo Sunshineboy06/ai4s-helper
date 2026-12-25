@@ -135,8 +135,14 @@ const el = {
   // Logs & Stats
   statPort: document.getElementById("statPort"),
   totalRequests: document.getElementById("totalRequests"),
-  statSync: document.getElementById("statSync"),
+  totalInputTokens: document.getElementById("totalInputTokens"),
+  totalOutputTokens: document.getElementById("totalOutputTokens"),
   logList: document.getElementById("logList"),
+  specModelId: document.getElementById("specModelId"),
+  specRoleTag: document.getElementById("specRoleTag"),
+  specGrid: document.getElementById("specGrid"),
+  specPitfall: document.getElementById("specPitfall"),
+  workbuddyChecklist: document.getElementById("workbuddyChecklist"),
   clearLogsBtn: document.getElementById("clearLogsBtn"),
 
   // Settings dialog
@@ -165,6 +171,96 @@ const PLATFORM_MODELS = [
   "GLM-5.3-Flash",
   "Qwen3.8-Flash",
 ];
+const MODEL_SPECS = {
+  "DeepSeek-V4.1-Flash": {
+    role: "全能多模态 · 高速主力",
+    context: "1M (1,048,576)",
+    maxOutput: "256K+（建议填 65536）",
+    vision: { text: "支持（文本 + 图片）", cls: "is-ok" },
+    thinking: { text: "默认开启 · 允许关闭", cls: "is-ok" },
+    efforts: "none / low / high / max（默认 high）",
+    tools: { text: "原生支持工具调用 & JSON", cls: "is-ok" },
+    pitfall: "避坑提示：WorkBuddy 请取消勾选「OpenAI Responses API」改走标准 Chat Completions；日常对话、代码与识图首选此模型。",
+    calmPitfall: true,
+    wb: {
+      toolCall: true,
+      vision: true,
+      thinking: true,
+      thinkingOnly: false,
+      allowDisableThinking: true,
+      responsesApi: false,
+      effortsText: "低 / 高 / 超高（默认使用请求层默认值）",
+      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K；如偶发超时可先填 16384)",
+    },
+    sdkEffort: "high",
+  },
+  "GLM-5.3": {
+    role: "旗舰推理 · 复杂工程与代码",
+    context: "1M (1,048,576)",
+    maxOutput: "128K (131,072)",
+    vision: { text: "不支持（仅文本，勿传图）", cls: "is-no" },
+    thinking: { text: "强制常开 · 禁止关闭", cls: "is-warn" },
+    efforts: "low / high / max（默认 max）",
+    tools: { text: "原生支持长程 Agent 工具调用", cls: "is-ok" },
+    pitfall: "重要避坑：GLM-5.3 思考模式不可关闭（传入 thinking.type=disabled 会直接报错），且不支持图片输入！在 WorkBuddy 中必须勾选「仅思考模式」、取消「允许关闭思考」与「图片输入」。",
+    calmPitfall: false,
+    wb: {
+      toolCall: true,
+      vision: false,
+      thinking: true,
+      thinkingOnly: true,
+      allowDisableThinking: false,
+      responsesApi: false,
+      effortsText: "低 / 高 / 极致（默认 max）",
+      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K，最高支持 128K)",
+    },
+    sdkEffort: "max",
+  },
+  "GLM-5.3-Flash": {
+    role: "原生多模态 · 视觉编程高速版",
+    context: "1M (1,048,576)",
+    maxOutput: "128K (131,072)",
+    vision: { text: "支持（文本 + 图片 + 视频 + 文档）", cls: "is-ok" },
+    thinking: { text: "支持思考 · 可调强度", cls: "is-ok" },
+    efforts: "low / high / max（默认 max）",
+    tools: { text: "原生支持工具调用 & GUI 视觉", cls: "is-ok" },
+    pitfall: "使用建议：需要给 GLM 传 UI 截图、板书图片或图表时，请选择 GLM-5.3-Flash（不要选纯文本版 GLM-5.3）；WorkBuddy 同样取消「OpenAI Responses API」。",
+    calmPitfall: true,
+    wb: {
+      toolCall: true,
+      vision: true,
+      thinking: true,
+      thinkingOnly: false,
+      allowDisableThinking: false,
+      responsesApi: false,
+      effortsText: "低 / 高 / 极致（默认 max）",
+      inOutText: "输入填 131072 (128K)，输出填 65536 (64K，最高支持 128K)",
+    },
+    sdkEffort: "high",
+  },
+  "Qwen3.8-Flash": {
+    role: "多模态高速 · 扫描件与长文档",
+    context: "1M（开源权重 256K）",
+    maxOutput: "128K（思考链可达 256K）",
+    vision: { text: "支持（文本 + 图片 + 视频）", cls: "is-ok" },
+    thinking: { text: "默认开启 · 允许关闭", cls: "is-ok" },
+    efforts: "支持 enable_thinking 与 reasoning_effort",
+    tools: { text: "原生支持工具调用", cls: "is-ok" },
+    pitfall: "使用建议：识别文档扫描件、图表、多轮长上下文问答表现均衡；支持动态开关思考，在 WorkBuddy 中同样取消勾选「OpenAI Responses API」。",
+    calmPitfall: true,
+    wb: {
+      toolCall: true,
+      vision: true,
+      thinking: true,
+      thinkingOnly: false,
+      allowDisableThinking: true,
+      responsesApi: false,
+      effortsText: "低 / 中 / 高（默认自动）",
+      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K)",
+    },
+    sdkEffort: "high",
+  },
+};
 const KEY_PLACEHOLDER = "粘贴你的sk密钥";
 
 let currentSnapshot = null;
@@ -397,12 +493,105 @@ function renderGuideModelPills() {
   }
 }
 
+function renderModelSpecPanel(modelId) {
+  const spec = MODEL_SPECS[modelId] || {
+    role: "学校 AI4S 平台模型",
+    context: "以平台配置为准",
+    maxOutput: "建议填 16384–65536",
+    vision: { text: "以模型实际能力为准", cls: "" },
+    thinking: { text: "支持（视模型版本）", cls: "" },
+    efforts: "low / high / max",
+    tools: { text: "支持 OpenAI 兼容调用", cls: "is-ok" },
+    pitfall: "提示：若在 WorkBuddy 等客户端报错，优先取消勾选「OpenAI Responses API」，改走标准 Chat Completions 协议。",
+    calmPitfall: true,
+    wb: {
+      toolCall: true,
+      vision: false,
+      thinking: true,
+      thinkingOnly: false,
+      allowDisableThinking: true,
+      responsesApi: false,
+      effortsText: "默认自动",
+      inOutText: "输入填 131072 (128K)，输出填 16384–65536",
+    },
+    sdkEffort: "high",
+  };
+
+  if (el.specModelId) el.specModelId.textContent = modelId;
+  if (el.specRoleTag) el.specRoleTag.textContent = spec.role;
+
+  if (el.specGrid) {
+    el.specGrid.textContent = "";
+    const cells = [
+      { k: "上下文窗口", v: spec.context, cls: "" },
+      { k: "最大输出", v: spec.maxOutput, cls: "" },
+      { k: "图片 / 多模态", v: spec.vision.text, cls: spec.vision.cls },
+      { k: "思考模式", v: spec.thinking.text, cls: spec.thinking.cls },
+      { k: "思考强度", v: spec.efforts, cls: "" },
+      { k: "工具调用", v: spec.tools.text, cls: spec.tools.cls },
+    ];
+    for (const c of cells) {
+      const box = document.createElement("div");
+      box.className = "spec-cell";
+      const k = document.createElement("span");
+      k.className = "spec-cell-k";
+      k.textContent = c.k;
+      const v = document.createElement("span");
+      v.className = `spec-cell-v ${c.cls}`.trim();
+      v.textContent = c.v;
+      box.append(k, v);
+      el.specGrid.append(box);
+    }
+  }
+
+  if (el.specPitfall) {
+    el.specPitfall.textContent = spec.pitfall;
+    el.specPitfall.className = `spec-pitfall${spec.calmPitfall ? " is-calm" : ""}`;
+  }
+
+  if (el.workbuddyChecklist) {
+    const wb = spec.wb;
+    el.workbuddyChecklist.textContent = "";
+
+    const title = document.createElement("div");
+    title.className = "wb-checklist-title";
+    title.textContent = `WorkBuddy「编辑模型 → 高级配置」照抄清单（当前：${modelId}）`;
+
+    const checks = document.createElement("div");
+    checks.className = "wb-checks";
+    const items = [
+      { label: "工具调用", on: wb.toolCall, dangerOff: false },
+      { label: "图片输入", on: wb.vision, dangerOff: !wb.vision },
+      { label: "思考模式", on: wb.thinking, dangerOff: false },
+      { label: "仅思考模式", on: wb.thinkingOnly, dangerOff: false },
+      { label: "允许关闭思考", on: wb.allowDisableThinking, dangerOff: !wb.allowDisableThinking && wb.thinkingOnly },
+      { label: "OpenAI Responses API（务必关闭）", on: wb.responsesApi, dangerOff: true },
+    ];
+    for (const it of items) {
+      const pill = document.createElement("span");
+      const cls = it.on ? "on" : it.dangerOff ? "danger-off" : "off";
+      pill.className = `wb-check-pill ${cls}`;
+      pill.textContent = `${it.on ? "☑" : "☐"} ${it.label}`;
+      checks.append(pill);
+    }
+
+    const params = document.createElement("div");
+    params.className = "wb-params-line";
+    params.textContent = `推荐思考强度：${wb.effortsText} ｜ ${wb.inOutText}`;
+
+    el.workbuddyChecklist.append(title, checks, params);
+  }
+}
+
 function renderGuideSnippets(snap) {
   const port = snap.port || 8787;
   const origin = `http://127.0.0.1:${port}`;
   const v1Url = `${origin}/v1`;
   const activeModel = selectedGuideModel || snap.synced_default_model || PLATFORM_MODELS[0];
+  const activeSpec = MODEL_SPECS[activeModel];
   const displayKey = snap.has_api_key ? (snap.api_key_preview || "sk-••••") : KEY_PLACEHOLDER;
+
+  renderModelSpecPanel(activeModel);
 
   el.learningosUrl.textContent = v1Url;
   el.learningosModel.textContent = activeModel;
@@ -453,7 +642,7 @@ model_provider = "hfut_ai4s"
 name = "HFUT AI4S"
 base_url = "${v1Url}"
 env_key = "HFUT_AI4S_API_KEY"
-wire_api = "responses"`;
+wire_api = "chat"`;
 
   el.codexEnvSnippet.textContent = IS_MAC
     ? `export HFUT_AI4S_API_KEY="${displayKey}"
@@ -467,17 +656,25 @@ export OPENAI_API_KEY="${displayKey}"`
     : `$env:OPENAI_BASE_URL="${v1Url}"
 $env:OPENAI_API_KEY="${displayKey}"`;
 
+  const effort = activeSpec?.sdkEffort || "high";
   el.sdkSnippet.textContent = `from openai import OpenAI
 
 client = OpenAI(
     base_url="${v1Url}",
     api_key="${displayKey}",
 )
-resp = client.chat.completions.create(
+stream = client.chat.completions.create(
     model="${activeModel}",
+    stream=True,
+    reasoning_effort="${effort}",
     messages=[{"role": "user", "content": "你好"}],
 )
-print(resp.choices[0].message.content)`;
+for chunk in stream:
+    delta = chunk.choices[0].delta
+    if getattr(delta, "reasoning_content", None):
+        print(delta.reasoning_content, end="", flush=True)
+    if delta.content:
+        print(delta.content, end="", flush=True)`;
 }
 
 // ---- Render Status Snapshot ----
@@ -516,7 +713,6 @@ function renderSnapshot(snap) {
   el.proxyPillText.textContent = `127.0.0.1:${port}`;
   el.statPort.textContent = `127.0.0.1:${port}`;
   el.totalRequests.textContent = String(snap.total_requests ?? 0);
-  el.statSync.textContent = snap.has_api_key ? "已就绪" : "未保存";
 
   if (snap.logs?.length) {
     el.navLogCount.hidden = false;
@@ -665,21 +861,110 @@ function renderSnapshot(snap) {
   renderLogs(snap.logs || []);
 }
 
+function formatTokenCount(n) {
+  const num = Number(n) || 0;
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
+  return num.toLocaleString("en-US");
+}
+
+function formatDuration(ms) {
+  const num = Number(ms) || 0;
+  if (num >= 1000) return `${(num / 1000).toFixed(2)}s`;
+  return `${num}ms`;
+}
+
+function resolveLogTone(item) {
+  const fr = item.finish_reason || "";
+  if (item.status >= 500 || fr === "upstream_error" || fr === "premature_eof") return "tone-err";
+  if (
+    item.status >= 400 ||
+    fr === "truncated_repaired" ||
+    fr === "length" ||
+    fr === "max_tokens" ||
+    fr === "incomplete" ||
+    fr === "client_cancelled" ||
+    (item.reasoning_chars > 0 && item.content_chars === 0 && item.tool_call_count === 0 && fr !== "streaming")
+  ) {
+    return "tone-warn";
+  }
+  if (fr === "streaming") return "tone-live";
+  if (fr === "tool_calls" || fr === "tool_use") return "tone-tool";
+  return "tone-ok";
+}
+
+function buildDiagnosticText(item) {
+  const est = item.tokens_estimated ? "≈" : "";
+  const lines = [
+    `[AI4S 转发诊断 #${item.id}]`,
+    `时间：${item.time}`,
+    `请求：${item.method} ${item.path}${item.request_kind ? `（${item.request_kind}）` : ""}`,
+    `模型：${item.model || "未指定"}`,
+    `HTTP 状态：${item.status}`,
+    `结束状态：${item.finish_label || item.note || "正常"}${item.finish_reason ? ` (${item.finish_reason})` : ""}`,
+    `首字等待 (TTFT)：${item.ttft_ms != null ? formatDuration(item.ttft_ms) : "无"}`,
+    `总耗时：${formatDuration(item.duration_ms)}`,
+    `生成流速：${item.tokens_per_sec != null ? `${est}${item.tokens_per_sec.toFixed(1)} tok/s` : "无"}`,
+    `本条输入：${item.input_tokens != null ? `${est}${item.input_tokens} tok` : "无"}${item.cached_tokens ? `（含缓存命中 ${item.cached_tokens}）` : ""}`,
+    `本条输出：${item.output_tokens != null ? `${est}${item.output_tokens} tok` : "无"}${item.reasoning_tokens ? `（其中思考 ${est}${item.reasoning_tokens}）` : ""}`,
+  ];
+  if (item.reasoning_chars || item.content_chars || item.tool_call_count || item.chunk_count) {
+    lines.push(
+      `内容拆解：思考 ${item.reasoning_chars || 0} 字 / 正文 ${item.content_chars || 0} 字 / 工具调用 ${item.tool_call_count || 0} 次 / 流分片 ${item.chunk_count || 0} 帧`
+    );
+  }
+  if (item.error_detail) {
+    lines.push(`诊断说明：${item.error_detail}`);
+  }
+  return lines.join("\n");
+}
+
+function makeKpiCell(label, value, sub, valClass = "", subClass = "") {
+  const box = document.createElement("div");
+  box.className = "log-kpi";
+
+  const l = document.createElement("span");
+  l.className = "log-kpi-label";
+  l.textContent = label;
+
+  const v = document.createElement("span");
+  v.className = `log-kpi-val ${valClass}`.trim();
+  v.textContent = value;
+
+  const s = document.createElement("span");
+  s.className = `log-kpi-sub ${subClass}`.trim();
+  s.textContent = sub;
+
+  box.append(l, v, s);
+  return box;
+}
+
 function renderLogs(logs) {
   el.logList.textContent = "";
   if (!logs.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty-log";
-    empty.textContent = "还没有转发记录。在客户端发出一句话后，这里会出现每条请求的延迟和状态。";
+    const empty = document.createElement("div");
+    empty.className = "glass-card empty-log";
+    empty.textContent = "还没有转发记录。在客户端发出一句话后，这里会实时展示每一条请求的流速、输入输出与结束诊断。";
     el.logList.append(empty);
     return;
   }
 
   const frag = document.createDocumentFragment();
   for (const item of logs) {
-    const row = document.createElement("div");
-    row.className = "log-row";
-    row.title = item.note || "";
+    const tone = resolveLogTone(item);
+    const card = document.createElement("article");
+    card.className = `glass-card log-entry ${tone}`;
+
+    // 1. Header: ID + Time + Method/Path + Model + Status + Outcome + Copy Diagnostic
+    const head = document.createElement("div");
+    head.className = "log-entry-head";
+
+    const idGroup = document.createElement("div");
+    idGroup.className = "log-entry-id";
+
+    const seq = document.createElement("span");
+    seq.className = "log-seq";
+    seq.textContent = `#${item.id}`;
 
     const time = document.createElement("span");
     time.className = "log-time";
@@ -691,19 +976,176 @@ function renderLogs(logs) {
 
     const path = document.createElement("span");
     path.className = "log-path";
-    path.textContent = item.note && item.note !== "正常" ? `${item.path} · ${item.note}` : item.path;
+    path.textContent = item.path;
+
+    idGroup.append(seq, time, method, path);
+
+    if (item.request_kind) {
+      const kind = document.createElement("span");
+      kind.className = "log-kind-tag";
+      kind.textContent = item.request_kind;
+      idGroup.append(kind);
+    }
+
+    if (item.model) {
+      const modelEl = document.createElement("span");
+      modelEl.className = "log-model-tag";
+      modelEl.textContent = item.model;
+      modelEl.title = `调用模型：${item.model}`;
+      idGroup.append(modelEl);
+    }
+
+    const badges = document.createElement("div");
+    badges.className = "log-entry-badges";
 
     const status = document.createElement("span");
     const statusClass = item.status >= 500 ? "s5xx" : item.status >= 400 ? "s4xx" : "s2xx";
     status.className = `log-status ${statusClass}`;
-    status.textContent = String(item.status);
+    status.textContent = `HTTP ${item.status}`;
 
-    const ms = document.createElement("span");
-    ms.className = "log-ms";
-    ms.textContent = `${item.duration_ms}ms`;
+    const outcome = document.createElement("span");
+    outcome.className = `log-outcome ${tone}`;
+    outcome.textContent = item.finish_label || item.note || "正常";
 
-    row.append(time, method, path, status, ms);
-    frag.append(row);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "pill pill-white pill-xs";
+    copyBtn.textContent = "复制诊断";
+    copyBtn.title = "复制本条完整指标与诊断摘要，方便反馈排查";
+    copyBtn.addEventListener("click", async () => {
+      const ok = await writeClipboard(buildDiagnosticText(item));
+      const old = copyBtn.textContent;
+      copyBtn.textContent = ok ? "已复制 ✓" : "复制失败";
+      setTimeout(() => {
+        copyBtn.textContent = old;
+      }, 1500);
+    });
+
+    badges.append(status, outcome, copyBtn);
+    head.append(idGroup, badges);
+    card.append(head);
+
+    // 2. Per-request self-explaining KPI grid (for inference requests or requests with metrics)
+    const isInference =
+      item.ttft_ms != null ||
+      item.tokens_per_sec != null ||
+      item.input_tokens != null ||
+      item.output_tokens != null ||
+      item.chunk_count > 0 ||
+      item.path.includes("/chat/completions") ||
+      item.path.includes("/messages") ||
+      item.path.includes("/responses");
+
+    if (isInference) {
+      const grid = document.createElement("div");
+      grid.className = "log-kpi-grid";
+      const estPrefix = item.tokens_estimated ? "≈" : "";
+
+      // KPI 1: TTFT
+      const ttftVal = item.ttft_ms != null ? formatDuration(item.ttft_ms) : "——";
+      const ttftSub =
+        item.ttft_ms == null
+          ? "未收到首字"
+          : item.ttft_ms >= 10000
+          ? "等待偏慢（排队或长上下文）"
+          : "发起到吐出第1字";
+      grid.append(
+        makeKpiCell(
+          "首字等待 (TTFT)",
+          ttftVal,
+          ttftSub,
+          item.ttft_ms != null && item.ttft_ms >= 10000 ? "is-warn" : ""
+        )
+      );
+
+      // KPI 2: Generation Speed
+      const speedVal =
+        item.tokens_per_sec != null
+          ? `${estPrefix}${item.tokens_per_sec.toFixed(1)} tok/s`
+          : item.finish_reason === "streaming"
+          ? "计算中…"
+          : "——";
+      const speedSub =
+        item.tokens_per_sec == null
+          ? "无有效产出"
+          : item.tokens_estimated
+          ? "估算每秒输出速度"
+          : "实测每秒输出速度";
+      grid.append(
+        makeKpiCell(
+          "本条生成流速",
+          speedVal,
+          speedSub,
+          item.tokens_per_sec != null ? "is-speed" : ""
+        )
+      );
+
+      // KPI 3: Total Duration
+      const durVal = formatDuration(item.duration_ms);
+      const durSub =
+        item.chunk_count > 0 ? `共收 ${item.chunk_count} 个流片段` : "整条请求总用时";
+      grid.append(makeKpiCell("总耗时", durVal, durSub));
+
+      // KPI 4: Input Tokens (this request only)
+      const inVal =
+        item.input_tokens != null ? `${estPrefix}${formatTokenCount(item.input_tokens)} tok` : "——";
+      let inSub = "发给模型的上下文";
+      if (item.cached_tokens != null && item.cached_tokens > 0) {
+        inSub = `含缓存命中 ${formatTokenCount(item.cached_tokens)} tok`;
+      } else if (item.tokens_estimated && item.input_tokens != null) {
+        inSub = "按请求体估算输入";
+      }
+      grid.append(makeKpiCell("本条输入", inVal, inSub));
+
+      // KPI 5: Output Tokens (this request only, with reasoning / content / tool breakdown)
+      const outVal =
+        item.output_tokens != null ? `${estPrefix}${formatTokenCount(item.output_tokens)} tok` : "0 tok";
+      let outSub = "模型产出总量";
+      let outSubClass = "";
+      let outValClass = "";
+      const reasoningOnlyNoBody =
+        item.reasoning_chars > 0 &&
+        item.content_chars === 0 &&
+        item.tool_call_count === 0 &&
+        item.finish_reason !== "streaming";
+
+      if (reasoningOnlyNoBody) {
+        outSub = `仅思考 ${item.reasoning_chars} 字 · 正文 0 字`;
+        outSubClass = "is-err";
+        outValClass = "is-warn";
+      } else if (item.tool_call_count > 0) {
+        outSub =
+          item.reasoning_tokens != null && item.reasoning_tokens > 0
+            ? `含思考 ${estPrefix}${formatTokenCount(item.reasoning_tokens)} · 工具调用 ${item.tool_call_count} 次`
+            : `含 ${item.tool_call_count} 次工具调用`;
+      } else if (item.reasoning_tokens != null && item.reasoning_tokens > 0 && item.output_tokens != null) {
+        const bodyTok = Math.max(0, item.output_tokens - item.reasoning_tokens);
+        outSub = `思考 ${estPrefix}${formatTokenCount(item.reasoning_tokens)} · 正文 ${estPrefix}${formatTokenCount(bodyTok)}`;
+      } else if (item.reasoning_chars > 0 || item.content_chars > 0) {
+        outSub = `思考 ${item.reasoning_chars} 字 · 正文 ${item.content_chars} 字`;
+      } else if (item.tokens_estimated && item.output_tokens != null) {
+        outSub = "按已收字符估算";
+      }
+      grid.append(makeKpiCell("本条输出", outVal, outSub, outValClass, outSubClass));
+
+      card.append(grid);
+    } else {
+      const foot = document.createElement("div");
+      foot.className = "log-simple-foot";
+      foot.textContent = `总耗时 ${formatDuration(item.duration_ms)} · ${item.note || "正常"}`;
+      card.append(foot);
+    }
+
+    // 3. Diagnostic detail box (shown whenever there is an interruption, error, truncation, or reasoning-only anomaly)
+    if (item.error_detail) {
+      const diag = document.createElement("div");
+      const diagTone = tone === "tone-err" ? "tone-err" : tone === "tone-tool" ? "tone-info" : "";
+      diag.className = `log-diag-box ${diagTone}`.trim();
+      diag.textContent = `诊断说明：${item.error_detail}`;
+      card.append(diag);
+    }
+
+    frag.append(card);
   }
   el.logList.append(frag);
 }

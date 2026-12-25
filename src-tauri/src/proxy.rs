@@ -1,6 +1,6 @@
 use crate::state::{
-    SessionState, SharedState, APP_ID, APP_NAME, APP_VERSION, DEFAULT_MODEL, PORT_FALLBACK_END,
-    PORT_FALLBACK_START,
+    LogMetricsUpdate, SessionState, SharedState, APP_ID, APP_NAME, APP_VERSION, DEFAULT_MODEL,
+    PORT_FALLBACK_END, PORT_FALLBACK_START,
 };
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -338,6 +338,9 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         }
     };
 
+    let request_model = extract_model_from_request_body(&body_bytes);
+    let estimated_input_tokens = estimate_input_tokens_from_body(&body_bytes);
+
     let has_auth_header = incoming_headers.keys().any(|name| {
         let lower = name.as_str().to_ascii_lowercase();
         lower == "authorization" || lower == "x-api-key"
@@ -473,17 +476,61 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
 
     let elapsed = started.elapsed().as_millis() as u64;
     let is_sse = content_type.contains("text/event-stream");
+    let request_kind = classify_request_kind(&display_path, is_sse);
     let note = if is_sse {
-        "流式透传"
+        "流式接收中…"
     } else if (200..300).contains(&status_u16) {
         "正常"
     } else {
         "上游返回错误"
     };
 
-    ctx.state
-        .push_log(method.as_str(), &display_path, status_u16, elapsed, note)
+    let log_id = ctx
+        .state
+        .push_log_with_model(
+            method.as_str(),
+            &display_path,
+            status_u16,
+            elapsed,
+            note,
+            request_model.clone(),
+        )
         .await;
+    if is_inference_path(&display_path) {
+        ctx.state
+            .update_log_metrics(
+                log_id,
+                LogMetricsUpdate {
+                    duration_ms: elapsed,
+                    request_kind: Some(request_kind.clone()),
+                    finish_reason: if is_sse {
+                        Some("streaming".to_string())
+                    } else {
+                        None
+                    },
+                    finish_label: if is_sse {
+                        Some("正在流式接收…".to_string())
+                    } else {
+                        None
+                    },
+                    input_tokens: estimated_input_tokens,
+                    tokens_estimated: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await;
+    } else {
+        ctx.state
+            .update_log_metrics(
+                log_id,
+                LogMetricsUpdate {
+                    duration_ms: elapsed,
+                    request_kind: Some(request_kind.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+    }
     emit_status(&ctx.app, &ctx.state).await;
 
     let mut resp_headers = HeaderMap::new();
@@ -511,9 +558,89 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
     }
 
     let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
+    let is_json = content_type.contains("application/json");
     let body = if is_sse {
-        let sanitized = SseSanitizerStream::new(upstream_resp.bytes_stream());
+        let telemetry = StreamTelemetry {
+            ctx: ctx.clone(),
+            log_id,
+            started,
+            last_emit: started,
+            request_kind,
+            request_model,
+            estimated_input_tokens,
+            first_token_ms: None,
+            upstream_ttft_ms: None,
+            upstream_tpot_ms: None,
+            input_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cached_tokens: None,
+            response_model: None,
+            reasoning_chars: 0,
+            content_chars: 0,
+            tool_call_chars: 0,
+            tool_call_count: 0,
+            chunk_count: 0,
+            flushed: false,
+        };
+        let sanitized = SseSanitizerStream::with_telemetry(upstream_resp.bytes_stream(), telemetry);
         Body::from_stream(sanitized)
+    } else if !(200..300).contains(&status_u16) {
+        // Capture compact upstream error body for actionable troubleshooting logs, while forwarding verbatim
+        match upstream_resp.bytes().await {
+            Ok(bytes) => {
+                let total_ms = started.elapsed().as_millis() as u64;
+                let detail = extract_error_summary(&bytes, status_u16);
+                ctx.state
+                    .update_log_metrics(
+                        log_id,
+                        LogMetricsUpdate {
+                            duration_ms: total_ms,
+                            note: Some(format!("上游错误 HTTP {status_u16}")),
+                            request_kind: Some(request_kind),
+                            finish_reason: Some(format!("http_{status_u16}")),
+                            finish_label: Some(http_error_label(status_u16)),
+                            error_detail: detail,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                emit_status(&ctx.app, &ctx.state).await;
+                Body::from(bytes)
+            }
+            Err(e) => {
+                return json_error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("读取上游错误响应失败: {e}"),
+                    "upstream_read_error",
+                );
+            }
+        }
+    } else if is_json && is_inference_path(&display_path) {
+        // Non-streaming inference JSON is compact; read once to extract usage & speed cleanly
+        match upstream_resp.bytes().await {
+            Ok(bytes) => {
+                let total_ms = started.elapsed().as_millis() as u64;
+                if let Some(metrics) = extract_non_stream_metrics(
+                    &bytes,
+                    total_ms,
+                    request_model,
+                    estimated_input_tokens,
+                    &request_kind,
+                ) {
+                    ctx.state.update_log_metrics(log_id, metrics).await;
+                    emit_status(&ctx.app, &ctx.state).await;
+                }
+                Body::from(bytes)
+            }
+            Err(e) => {
+                return json_error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("读取上游响应失败: {e}"),
+                    "upstream_read_error",
+                );
+            }
+        }
     } else {
         let stream = upstream_resp
             .bytes_stream()
@@ -527,53 +654,317 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
     response
 }
 
+struct StreamTelemetry {
+    ctx: ProxyCtx,
+    log_id: u64,
+    started: Instant,
+    last_emit: Instant,
+    request_kind: String,
+    request_model: Option<String>,
+    estimated_input_tokens: Option<u64>,
+    first_token_ms: Option<u64>,
+    upstream_ttft_ms: Option<u64>,
+    upstream_tpot_ms: Option<f64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    response_model: Option<String>,
+    reasoning_chars: u64,
+    content_chars: u64,
+    tool_call_chars: u64,
+    tool_call_count: u32,
+    chunk_count: u64,
+    flushed: bool,
+}
+
+impl StreamTelemetry {
+    fn mark_first_token(&mut self) {
+        let is_first = self.first_token_ms.is_none();
+        if is_first {
+            self.first_token_ms = Some(self.started.elapsed().as_millis() as u64);
+        }
+        self.chunk_count += 1;
+        if is_first || self.last_emit.elapsed().as_millis() >= 800 {
+            self.emit_progress();
+        }
+    }
+
+    fn estimated_output_tokens(&self) -> Option<u64> {
+        let total_chars = self.reasoning_chars + self.content_chars + self.tool_call_chars;
+        if total_chars == 0 {
+            return None;
+        }
+        // Conservative mixed CJK/code token estimation (~0.55 tokens per char, floor at 1)
+        Some(((total_chars as f64) * 0.55).round().max(1.0) as u64)
+    }
+
+    fn estimated_reasoning_tokens(&self) -> Option<u64> {
+        if self.reasoning_chars == 0 {
+            return None;
+        }
+        Some(((self.reasoning_chars as f64) * 0.55).round().max(1.0) as u64)
+    }
+
+    fn build_snapshot_update(
+        &self,
+        note: String,
+        finish_reason: String,
+        finish_label: String,
+        error_detail: Option<String>,
+    ) -> LogMetricsUpdate {
+        let total_ms = self.started.elapsed().as_millis() as u64;
+        let ttft_ms = self.first_token_ms.or(self.upstream_ttft_ms);
+        let has_exact_usage = self.input_tokens.is_some() || self.output_tokens.is_some();
+        let input_tokens = self.input_tokens.or(self.estimated_input_tokens);
+        let output_tokens = self.output_tokens.or_else(|| self.estimated_output_tokens());
+        let reasoning_tokens = self
+            .reasoning_tokens
+            .or_else(|| {
+                if self.output_tokens.is_none() {
+                    self.estimated_reasoning_tokens()
+                } else {
+                    None
+                }
+            });
+        let tokens_estimated = !has_exact_usage && (input_tokens.is_some() || output_tokens.is_some());
+        let tps = compute_tokens_per_sec(output_tokens, total_ms, ttft_ms, self.upstream_tpot_ms);
+        let model = self
+            .response_model
+            .clone()
+            .or_else(|| self.request_model.clone());
+
+        LogMetricsUpdate {
+            duration_ms: total_ms,
+            note: Some(note),
+            model,
+            request_kind: Some(self.request_kind.clone()),
+            finish_reason: Some(finish_reason),
+            finish_label: Some(finish_label),
+            ttft_ms,
+            tokens_per_sec: tps,
+            input_tokens,
+            output_tokens,
+            reasoning_tokens,
+            cached_tokens: self.cached_tokens,
+            tokens_estimated: Some(tokens_estimated),
+            reasoning_chars: Some(self.reasoning_chars),
+            content_chars: Some(self.content_chars),
+            tool_call_count: Some(self.tool_call_count),
+            chunk_count: Some(self.chunk_count),
+            error_detail,
+        }
+    }
+
+    fn emit_progress(&mut self) {
+        if self.flushed {
+            return;
+        }
+        self.last_emit = Instant::now();
+        let metrics = self.build_snapshot_update(
+            "流式接收中…".to_string(),
+            "streaming".to_string(),
+            "正在流式接收…".to_string(),
+            None,
+        );
+        let ctx = self.ctx.clone();
+        let log_id = self.log_id;
+        tokio::spawn(async move {
+            ctx.state.update_log_metrics(log_id, metrics).await;
+            emit_status(&ctx.app, &ctx.state).await;
+        });
+    }
+
+    fn absorb_usage_value(&mut self, usage: &serde_json::Value) {
+        if let Some(v) = usage
+            .get("prompt_tokens")
+            .or_else(|| usage.get("input_tokens"))
+            .and_then(|x| x.as_u64())
+        {
+            self.input_tokens = Some(v);
+        }
+        if let Some(v) = usage
+            .get("completion_tokens")
+            .or_else(|| usage.get("output_tokens"))
+            .and_then(|x| x.as_u64())
+        {
+            self.output_tokens = Some(v);
+        }
+        if let Some(v) = usage
+            .get("completion_tokens_details")
+            .or_else(|| usage.get("output_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(|x| x.as_u64())
+        {
+            self.reasoning_tokens = Some(v);
+        }
+        if let Some(v) = usage
+            .get("prompt_tokens_details")
+            .or_else(|| usage.get("input_tokens_details"))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|x| x.as_u64())
+        {
+            self.cached_tokens = Some(v);
+        } else if let Some(v) = usage
+            .get("prompt_cache_hit_tokens")
+            .or_else(|| usage.get("cache_read_input_tokens"))
+            .and_then(|x| x.as_u64())
+        {
+            self.cached_tokens = Some(v);
+        }
+        if let Some(v) = usage.get("time_to_first_token_ms").and_then(|x| x.as_u64()) {
+            self.upstream_ttft_ms = Some(v);
+        }
+        if let Some(v) = usage
+            .get("time_per_output_token_ms")
+            .and_then(|x| x.as_f64())
+        {
+            if v > 0.0 {
+                self.upstream_tpot_ms = Some(v);
+            }
+        }
+    }
+
+    fn absorb_truncated_usage_text(&mut self, raw: &str) {
+        if self.input_tokens.is_none() {
+            self.input_tokens = extract_u64_json_field(raw, "prompt_tokens")
+                .or_else(|| extract_u64_json_field(raw, "input_tokens"));
+        }
+        if self.output_tokens.is_none() {
+            self.output_tokens = extract_u64_json_field(raw, "completion_tokens")
+                .or_else(|| extract_u64_json_field(raw, "output_tokens"));
+        }
+        if self.reasoning_tokens.is_none() {
+            self.reasoning_tokens = extract_u64_json_field(raw, "reasoning_tokens");
+        }
+        if self.cached_tokens.is_none() {
+            self.cached_tokens = extract_u64_json_field(raw, "cached_tokens")
+                .or_else(|| extract_u64_json_field(raw, "prompt_cache_hit_tokens"));
+        }
+        if self.upstream_ttft_ms.is_none() {
+            self.upstream_ttft_ms = extract_u64_json_field(raw, "time_to_first_token_ms");
+        }
+    }
+
+    fn flush_with_outcome(
+        &mut self,
+        note: String,
+        finish_reason: String,
+        finish_label: String,
+        error_detail: Option<String>,
+    ) {
+        if self.flushed {
+            return;
+        }
+        self.flushed = true;
+
+        let metrics = self.build_snapshot_update(note, finish_reason, finish_label, error_detail);
+        let ctx = self.ctx.clone();
+        let log_id = self.log_id;
+        tokio::spawn(async move {
+            ctx.state.update_log_metrics(log_id, metrics).await;
+            emit_status(&ctx.app, &ctx.state).await;
+        });
+    }
+}
+
 /// Zero-latency SSE frame sanitizer that shields strict clients (WorkBuddy, Codex, Claude Code,
-/// OpenAI SDK) from WrdVPN truncating the trailing SSE JSON chunk or dropping `data: [DONE]`.
+/// OpenAI SDK) from WrdVPN truncating the trailing SSE JSON chunk or dropping `data: [DONE]`,
+/// while strictly NOT masking mid-stream disconnects as fake `finish_reason: "stop"`.
 struct SseSanitizerStream<S> {
     inner: Pin<Box<S>>,
     buf: Vec<u8>,
     pending_out: Vec<axum::body::Bytes>,
+    pending_err: Option<std::io::Error>,
     upstream_done: bool,
     finalized: bool,
     is_anthropic: bool,
     saw_openai_chunk: bool,
+    saw_responses_event: bool,
+    saw_responses_completed: bool,
     saw_tool_calls: bool,
+    seen_tool_indices: std::collections::HashSet<i64>,
     hinted_finish_reason: Option<String>,
+    observed_finish_reason: Option<String>,
     saw_finish_reason: bool,
     saw_done_marker: bool,
+    saw_usage: bool,
+    saw_content_text: bool,
+    saw_reasoning_text: bool,
     saw_anthropic_tool_use: bool,
     saw_anthropic_message_delta: bool,
     open_anthropic_block_index: Option<i64>,
     saw_anthropic_stop: bool,
+    repaired_truncation: bool,
     last_id: Option<String>,
     last_model: Option<String>,
     last_created: Option<i64>,
+    telemetry: Option<StreamTelemetry>,
+}
+
+impl<S> Drop for SseSanitizerStream<S> {
+    fn drop(&mut self) {
+        if let Some(ref mut tel) = self.telemetry {
+            if !tel.flushed {
+                let elapsed_s = tel.started.elapsed().as_secs_f64();
+                let detail = format!(
+                    "客户端在 {:.1}s 处主动断开了连接（已收到思考 {} 字 / 正文 {} 字 / 工具调用 {} 次）。常见原因：手动点停止，或客户端自身超时。",
+                    elapsed_s, tel.reasoning_chars, tel.content_chars, tel.tool_call_count
+                );
+                tel.flush_with_outcome(
+                    "客户端主动取消".to_string(),
+                    "client_cancelled".to_string(),
+                    "客户端主动中断或取消".to_string(),
+                    Some(detail),
+                );
+            }
+        }
+    }
 }
 
 impl<S> SseSanitizerStream<S>
 where
     S: Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Unpin,
 {
+    #[allow(dead_code)]
     fn new(inner: S) -> Self {
+        Self::create(inner, None)
+    }
+
+    fn with_telemetry(inner: S, telemetry: StreamTelemetry) -> Self {
+        Self::create(inner, Some(telemetry))
+    }
+
+    fn create(inner: S, telemetry: Option<StreamTelemetry>) -> Self {
         Self {
             inner: Box::pin(inner),
             buf: Vec::with_capacity(4096),
             pending_out: Vec::new(),
+            pending_err: None,
             upstream_done: false,
             finalized: false,
             is_anthropic: false,
             saw_openai_chunk: false,
+            saw_responses_event: false,
+            saw_responses_completed: false,
             saw_tool_calls: false,
+            seen_tool_indices: std::collections::HashSet::new(),
             hinted_finish_reason: None,
+            observed_finish_reason: None,
             saw_finish_reason: false,
             saw_done_marker: false,
+            saw_usage: false,
+            saw_content_text: false,
+            saw_reasoning_text: false,
             saw_anthropic_tool_use: false,
             saw_anthropic_message_delta: false,
             open_anthropic_block_index: None,
             saw_anthropic_stop: false,
+            repaired_truncation: false,
             last_id: None,
             last_model: None,
             last_created: None,
+            telemetry,
         }
     }
 
@@ -587,18 +978,87 @@ where
         }
     }
 
-    fn finalize_stream(&mut self) {
+    fn has_explicit_completion(&self) -> bool {
+        self.saw_finish_reason
+            || self.saw_done_marker
+            || self.saw_anthropic_stop
+            || self.saw_anthropic_message_delta
+            || self.saw_responses_completed
+    }
+
+    fn finalize_stream(&mut self, upstream_err: Option<String>) {
         if self.finalized {
             return;
         }
         self.finalized = true;
 
         // Process any trailing unterminated buffer (this is where WrdVPN truncates the last chunk)
-        if !self.buf.is_empty() {
+        let had_trailing_partial = !self.buf.is_empty();
+        if had_trailing_partial {
             let trailing = std::mem::take(&mut self.buf);
             if let Some(clean) = self.process_sse_event(&trailing) {
                 self.pending_out.push(axum::body::Bytes::from(clean));
             }
+        }
+
+        // Case 1: Hard upstream transport error BEFORE explicit completion -> propagate error to client!
+        // Never fake `finish_reason: "stop"` when a long reasoning / agent run actually broke mid-stream.
+        if let Some(err_msg) = upstream_err {
+            if !self.has_explicit_completion() {
+                if let Some(ref mut tel) = self.telemetry {
+                    let elapsed_s = tel.started.elapsed().as_secs_f64();
+                    let detail = format!(
+                        "上游流在 {:.1}s 处连接断开（{}）。已收到思考 {} 字 / 正文 {} 字 / 工具调用 {} 次。常见原因：学校 WebVPN 长连接超时或上游服务重置。",
+                        elapsed_s, err_msg, tel.reasoning_chars, tel.content_chars, tel.tool_call_count
+                    );
+                    tel.flush_with_outcome(
+                        "流中途中断".to_string(),
+                        "upstream_error".to_string(),
+                        "异常中断：上游流中途断开".to_string(),
+                        Some(detail),
+                    );
+                }
+                self.pending_err = Some(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    format!("Upstream SSE stream interrupted before completion: {err_msg}"),
+                ));
+                return;
+            }
+        }
+
+        // Case 2: Premature EOF where upstream closed silently after only emitting reasoning (or nothing)
+        // with zero final content, zero tool calls, no finish_reason, and no usage tail.
+        let has_tail_hint = self.has_explicit_completion()
+            || self.hinted_finish_reason.is_some()
+            || self.saw_usage;
+        let has_deliverable_output =
+            self.saw_content_text || self.saw_tool_calls || self.saw_anthropic_tool_use;
+
+        if !has_tail_hint && !has_deliverable_output && (self.saw_openai_chunk || self.is_anthropic)
+        {
+            if let Some(ref mut tel) = self.telemetry {
+                let elapsed_s = tel.started.elapsed().as_secs_f64();
+                let reason_label = if self.saw_reasoning_text {
+                    "异常中断：仅输出思考未出正文即断开"
+                } else {
+                    "异常中断：上游提前断开未返回内容"
+                };
+                let detail = format!(
+                    "上游在 {:.1}s 处无结束标记直接断开（未返回 finish_reason）。已收到思考 {} 字 / 正文 0 字 / 工具调用 0 次。可能是学校 WebVPN 长思考超时掐断或上游推理中断，请降低思考强度或重试。",
+                    elapsed_s, tel.reasoning_chars
+                );
+                tel.flush_with_outcome(
+                    "思考中途断开".to_string(),
+                    "premature_eof".to_string(),
+                    reason_label.to_string(),
+                    Some(detail),
+                );
+            }
+            self.pending_err = Some(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Upstream SSE stream ended prematurely before producing final content or tool calls",
+            ));
+            return;
         }
 
         if self.is_anthropic {
@@ -607,6 +1067,7 @@ where
                     "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{idx}}}\n\n"
                 );
                 self.pending_out.push(axum::body::Bytes::from(close_block));
+                self.repaired_truncation = true;
             }
             if !self.saw_anthropic_message_delta {
                 let stop_reason = if self.saw_anthropic_tool_use {
@@ -619,11 +1080,16 @@ where
                 );
                 self.pending_out.push(axum::body::Bytes::from(delta_ev));
                 self.saw_anthropic_message_delta = true;
+                self.repaired_truncation = true;
+                if self.observed_finish_reason.is_none() {
+                    self.observed_finish_reason = Some(stop_reason.to_string());
+                }
             }
             if !self.saw_anthropic_stop {
                 let stop_ev = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 self.pending_out.push(axum::body::Bytes::from(stop_ev));
                 self.saw_anthropic_stop = true;
+                self.repaired_truncation = true;
             }
         } else if self.saw_openai_chunk {
             if !self.saw_finish_reason {
@@ -648,12 +1114,64 @@ where
                 let frame = format!("data: {synth}\n\n");
                 self.pending_out.push(axum::body::Bytes::from(frame));
                 self.saw_finish_reason = true;
+                self.repaired_truncation = true;
+                if self.observed_finish_reason.is_none() {
+                    self.observed_finish_reason = Some(inferred_reason.to_string());
+                }
             }
             if !self.saw_done_marker {
                 self.pending_out
                     .push(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
                 self.saw_done_marker = true;
+                self.repaired_truncation = true;
             }
+        }
+
+        if let Some(ref mut tel) = self.telemetry {
+            let raw_reason = self
+                .observed_finish_reason
+                .clone()
+                .or_else(|| self.hinted_finish_reason.clone())
+                .unwrap_or_else(|| {
+                    if self.saw_responses_completed {
+                        "completed".to_string()
+                    } else if self.saw_tool_calls || self.saw_anthropic_tool_use {
+                        "tool_calls".to_string()
+                    } else {
+                        "stop".to_string()
+                    }
+                });
+
+            let (finish_reason, finish_label, note, error_detail) = if self.repaired_truncation
+                && raw_reason == "tool_calls"
+            {
+                (
+                    "tool_calls".to_string(),
+                    format!("工具调用（尾包截断已补齐 · {} 次）", tel.tool_call_count.max(1)),
+                    "工具调用（已补尾）".to_string(),
+                    Some("学校 WebVPN 截断了末尾帧，助手已自动补齐 tool_calls 结束标记。若客户端仍中断，请检查工具参数是否过大或切换低思考强度。".to_string()),
+                )
+            } else if self.repaired_truncation {
+                (
+                    "truncated_repaired".to_string(),
+                    "尾部被VPN截断，已自动补齐".to_string(),
+                    "流式完成（已补尾）".to_string(),
+                    Some(format!(
+                        "学校 WebVPN 截断了流末尾帧（原始原因: {}），助手已自动补齐结束标记。已收到思考 {} 字 / 正文 {} 字。",
+                        raw_reason, tel.reasoning_chars, tel.content_chars
+                    )),
+                )
+            } else {
+                let (label, short_note, extra) = describe_finish_reason(
+                    &raw_reason,
+                    tel.reasoning_chars,
+                    tel.content_chars,
+                    tel.tool_call_count,
+                );
+                (raw_reason, label, short_note, extra)
+            };
+
+            tel.flush_with_outcome(note, finish_reason, finish_label, error_detail);
         }
     }
 
@@ -710,8 +1228,14 @@ where
             return Some(b"data: [DONE]\n\n".to_vec());
         }
 
-        // Strict JSON validation: capture finish_reason hint before dropping malformed/truncated trailing frames
+        // Strict JSON validation: capture finish_reason & usage hints before dropping malformed/truncated trailing frames
         let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            if let Some(ref mut tel) = self.telemetry {
+                tel.absorb_truncated_usage_text(trimmed);
+            }
+            if trimmed.contains("\"usage\"") {
+                self.saw_usage = true;
+            }
             if trimmed.contains("\"finish_reason\":\"tool_calls\"")
                 || trimmed.contains("\"finish_reason\": \"tool_calls\"")
             {
@@ -720,16 +1244,58 @@ where
                 || trimmed.contains("\"finish_reason\": \"length\"")
             {
                 self.hinted_finish_reason = Some("length".to_string());
+            } else if trimmed.contains("\"finish_reason\":\"stop\"")
+                || trimmed.contains("\"finish_reason\": \"stop\"")
+            {
+                self.hinted_finish_reason = Some("stop".to_string());
             }
             if trimmed.contains("\"stop_reason\":\"tool_use\"")
                 || trimmed.contains("\"stop_reason\": \"tool_use\"")
             {
                 self.saw_anthropic_tool_use = true;
+                self.hinted_finish_reason = Some("tool_use".to_string());
+            } else if trimmed.contains("\"stop_reason\":\"end_turn\"")
+                || trimmed.contains("\"stop_reason\": \"end_turn\"")
+            {
+                self.hinted_finish_reason = Some("end_turn".to_string());
             }
             return None;
         };
 
         if let Some(obj) = parsed.as_object() {
+            if obj.get("usage").is_some_and(|v| !v.is_null())
+                || obj
+                    .get("message")
+                    .and_then(|m| m.get("usage"))
+                    .is_some_and(|v| !v.is_null())
+                || obj
+                    .get("response")
+                    .and_then(|r| r.get("usage"))
+                    .is_some_and(|v| !v.is_null())
+            {
+                self.saw_usage = true;
+            }
+            if let Some(ref mut tel) = self.telemetry {
+                if let Some(usage) = obj.get("usage") {
+                    tel.absorb_usage_value(usage);
+                }
+                if let Some(usage) = obj.get("message").and_then(|m| m.get("usage")) {
+                    tel.absorb_usage_value(usage);
+                }
+                if let Some(usage) = obj.get("response").and_then(|r| r.get("usage")) {
+                    tel.absorb_usage_value(usage);
+                }
+                if let Some(m) = obj
+                    .get("model")
+                    .or_else(|| obj.get("message").and_then(|x| x.get("model")))
+                    .or_else(|| obj.get("response").and_then(|x| x.get("model")))
+                    .and_then(|v| v.as_str())
+                {
+                    if !m.trim().is_empty() {
+                        tel.response_model = Some(m.to_string());
+                    }
+                }
+            }
             if obj.get("object").and_then(|v| v.as_str()) == Some("chat.completion.chunk")
                 || obj.contains_key("choices")
             {
@@ -746,22 +1312,153 @@ where
                 if let Some(choices) = obj.get("choices").and_then(|v| v.as_array()) {
                     for choice in choices {
                         if let Some(delta) = choice.get("delta").and_then(|v| v.as_object()) {
-                            if delta
-                                .get("tool_calls")
-                                .and_then(|v| v.as_array())
-                                .is_some_and(|arr| !arr.is_empty())
-                                || delta.get("function_call").is_some_and(|v| !v.is_null())
-                            {
+                            let content_str = delta
+                                .get("content")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let reasoning_str = delta
+                                .get("reasoning_content")
+                                .or_else(|| delta.get("reasoning"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+
+                            let mut tc_chars = 0u64;
+                            let mut has_tc = false;
+                            if let Some(arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                                if !arr.is_empty() {
+                                    has_tc = true;
+                                    self.saw_tool_calls = true;
+                                    for item in arr {
+                                        let idx = item
+                                            .get("index")
+                                            .and_then(|x| x.as_i64())
+                                            .unwrap_or(0);
+                                        self.seen_tool_indices.insert(idx);
+                                        if let Some(func) = item.get("function") {
+                                            if let Some(name) =
+                                                func.get("name").and_then(|s| s.as_str())
+                                            {
+                                                tc_chars += name.chars().count() as u64;
+                                            }
+                                            if let Some(args) =
+                                                func.get("arguments").and_then(|s| s.as_str())
+                                            {
+                                                tc_chars += args.chars().count() as u64;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if delta.get("function_call").is_some_and(|v| !v.is_null()) {
+                                has_tc = true;
                                 self.saw_tool_calls = true;
+                                self.seen_tool_indices.insert(0);
+                            }
+
+                            if !content_str.is_empty() {
+                                self.saw_content_text = true;
+                            }
+                            if !reasoning_str.is_empty() {
+                                self.saw_reasoning_text = true;
+                            }
+
+                            if !content_str.is_empty() || !reasoning_str.is_empty() || has_tc {
+                                if let Some(ref mut tel) = self.telemetry {
+                                    tel.content_chars += content_str.chars().count() as u64;
+                                    tel.reasoning_chars += reasoning_str.chars().count() as u64;
+                                    tel.tool_call_chars += tc_chars;
+                                    tel.tool_call_count = self.seen_tool_indices.len() as u32;
+                                    tel.mark_first_token();
+                                }
                             }
                         }
-                        if choice.get("finish_reason").is_some_and(|fr| !fr.is_null()) {
+                        if let Some(fr) = choice.get("finish_reason").and_then(|v| v.as_str()) {
                             self.saw_finish_reason = true;
+                            self.observed_finish_reason = Some(fr.to_string());
                         }
                     }
                 }
             }
             match obj.get("type").and_then(|v| v.as_str()) {
+                Some("content_block_delta") => {
+                    self.is_anthropic = true;
+                    let delta = obj.get("delta");
+                    let dtype = delta
+                        .and_then(|d| d.get("type"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("");
+                    match dtype {
+                        "thinking_delta" => {
+                            let s = delta
+                                .and_then(|d| d.get("thinking"))
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("");
+                            if !s.is_empty() {
+                                self.saw_reasoning_text = true;
+                            }
+                            if let Some(ref mut tel) = self.telemetry {
+                                tel.reasoning_chars += s.chars().count() as u64;
+                                tel.mark_first_token();
+                            }
+                        }
+                        "input_json_delta" => {
+                            let s = delta
+                                .and_then(|d| d.get("partial_json"))
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("");
+                            if let Some(ref mut tel) = self.telemetry {
+                                tel.tool_call_chars += s.chars().count() as u64;
+                                tel.mark_first_token();
+                            }
+                        }
+                        _ => {
+                            let s = delta
+                                .and_then(|d| d.get("text"))
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("");
+                            if !s.is_empty() {
+                                self.saw_content_text = true;
+                            }
+                            if let Some(ref mut tel) = self.telemetry {
+                                tel.content_chars += s.chars().count() as u64;
+                                tel.mark_first_token();
+                            }
+                        }
+                    }
+                }
+                Some("response.output_text.delta") => {
+                    self.saw_responses_event = true;
+                    let s = obj.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                    if !s.is_empty() {
+                        self.saw_content_text = true;
+                    }
+                    if let Some(ref mut tel) = self.telemetry {
+                        tel.content_chars += s.chars().count() as u64;
+                        tel.mark_first_token();
+                    }
+                }
+                Some("response.reasoning_summary_text.delta")
+                | Some("response.reasoning_text.delta") => {
+                    self.saw_responses_event = true;
+                    let s = obj.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                    if !s.is_empty() {
+                        self.saw_reasoning_text = true;
+                    }
+                    if let Some(ref mut tel) = self.telemetry {
+                        tel.reasoning_chars += s.chars().count() as u64;
+                        tel.mark_first_token();
+                    }
+                }
+                Some("response.completed") => {
+                    self.saw_responses_event = true;
+                    self.saw_responses_completed = true;
+                    self.observed_finish_reason = Some("completed".to_string());
+                }
+                Some("response.incomplete") => {
+                    self.saw_responses_event = true;
+                    self.saw_responses_completed = true;
+                    self.observed_finish_reason = Some("incomplete".to_string());
+                }
                 Some("content_block_start") => {
                     self.is_anthropic = true;
                     if let Some(idx) = obj.get("index").and_then(|v| v.as_i64()) {
@@ -774,6 +1471,11 @@ where
                         == Some("tool_use")
                     {
                         self.saw_anthropic_tool_use = true;
+                        let idx = obj.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+                        self.seen_tool_indices.insert(idx);
+                        if let Some(ref mut tel) = self.telemetry {
+                            tel.tool_call_count = self.seen_tool_indices.len() as u32;
+                        }
                     }
                 }
                 Some("content_block_stop") => {
@@ -782,12 +1484,13 @@ where
                 }
                 Some("message_delta") => {
                     self.is_anthropic = true;
-                    if obj
+                    if let Some(sr) = obj
                         .get("delta")
                         .and_then(|d| d.get("stop_reason"))
-                        .is_some_and(|sr| !sr.is_null())
+                        .and_then(|v| v.as_str())
                     {
                         self.saw_anthropic_message_delta = true;
+                        self.observed_finish_reason = Some(sr.to_string());
                     }
                 }
                 Some("message_stop") => {
@@ -828,9 +1531,12 @@ where
             if !this.pending_out.is_empty() {
                 return Poll::Ready(Some(Ok(this.pending_out.remove(0))));
             }
+            if let Some(err) = this.pending_err.take() {
+                return Poll::Ready(Some(Err(err)));
+            }
             if this.upstream_done {
                 if !this.finalized {
-                    this.finalize_stream();
+                    this.finalize_stream(None);
                     continue;
                 }
                 return Poll::Ready(None);
@@ -841,14 +1547,281 @@ where
                     this.buf.extend_from_slice(&chunk);
                     this.drain_complete_events();
                 }
-                Poll::Ready(Some(Err(_))) | Poll::Ready(None) => {
-                    // On abrupt upstream EOF/reset after valid chunks, close cleanly instead of crashing the client
+                Poll::Ready(Some(Err(e))) => {
                     this.upstream_done = true;
-                    this.finalize_stream();
+                    this.finalize_stream(Some(e.to_string()));
+                }
+                Poll::Ready(None) => {
+                    this.upstream_done = true;
+                    this.finalize_stream(None);
                 }
                 Poll::Pending => return Poll::Pending,
             }
         }
+    }
+}
+
+fn is_inference_path(path: &str) -> bool {
+    path.contains("/chat/completions")
+        || path.contains("/messages")
+        || path.contains("/responses")
+        || path.contains("/completions")
+}
+
+fn classify_request_kind(path: &str, is_sse: bool) -> String {
+    if path.contains("/models") {
+        "模型列表".to_string()
+    } else if path.contains("/messages") {
+        if is_sse {
+            "Anthropic 流式".to_string()
+        } else {
+            "Anthropic 非流式".to_string()
+        }
+    } else if path.contains("/responses") {
+        if is_sse {
+            "Responses 流式".to_string()
+        } else {
+            "Responses 非流式".to_string()
+        }
+    } else if path.contains("/chat/completions") || path.contains("/completions") {
+        if is_sse {
+            "对话流式".to_string()
+        } else {
+            "对话非流式".to_string()
+        }
+    } else if path.contains("/embeddings") {
+        "向量嵌入".to_string()
+    } else {
+        "通用转发".to_string()
+    }
+}
+
+fn extract_model_from_request_body(body: &[u8]) -> Option<String> {
+    if body.is_empty() || body.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn estimate_input_tokens_from_body(body: &[u8]) -> Option<u64> {
+    if body.is_empty() || body.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    // Fast mixed-language heuristic from UTF-8 JSON bytes (~1 token per 3.4 bytes for mixed JSON/CJK/code)
+    let est = ((body.len() as f64) / 3.4).round().max(1.0) as u64;
+    Some(est)
+}
+
+fn http_error_label(status: u16) -> String {
+    match status {
+        400 => "请求参数不被该模型支持 (HTTP 400)".to_string(),
+        401 => "认证失败或密钥无效 (HTTP 401)".to_string(),
+        403 => "密钥未授权该模型或权限不足 (HTTP 403)".to_string(),
+        404 => "接口路径或模型不存在 (HTTP 404)".to_string(),
+        413 => "上下文或图片请求体过大 (HTTP 413)".to_string(),
+        429 => "触发限流或并发过高 (HTTP 429)".to_string(),
+        500..=599 => format!("学校上游或移动云网关临时错误 (HTTP {status})"),
+        _ => format!("上游返回异常状态 (HTTP {status})"),
+    }
+}
+
+fn extract_error_summary(bytes: &[u8], status: u16) -> Option<String> {
+    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        let msg = val
+            .get("error")
+            .and_then(|e| e.get("message").or_else(|| e.as_str().map(|_| e)))
+            .and_then(|v| v.as_str())
+            .or_else(|| val.get("message").and_then(|v| v.as_str()))
+            .or_else(|| val.get("detail").and_then(|v| v.as_str()));
+        if let Some(m) = msg {
+            let clean: String = m.trim().chars().take(220).collect();
+            if !clean.is_empty() {
+                return Some(format!("上游原文（HTTP {status}）：{clean}"));
+            }
+        }
+    }
+    let raw = String::from_utf8_lossy(bytes);
+    let clean: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(format!("上游返回（HTTP {status}）：{clean}"))
+    }
+}
+
+fn describe_finish_reason(
+    reason: &str,
+    reasoning_chars: u64,
+    content_chars: u64,
+    tool_call_count: u32,
+) -> (String, String, Option<String>) {
+    match reason {
+        "stop" | "end_turn" | "completed" => {
+            if content_chars == 0 && tool_call_count == 0 && reasoning_chars > 0 {
+                (
+                    "思考结束但未输出正文 (stop)".to_string(),
+                    "仅思考无正文".to_string(),
+                    Some(format!(
+                        "模型输出了 {} 字思考过程后直接返回结束标记（正文 0 字、工具调用 0 次）。若在 WorkBuddy 等 Agent 中出现「已完成但无结果」，常见原因是该轮思考被上限或上游策略提前截停，可降低思考强度或重试。",
+                        reasoning_chars
+                    )),
+                )
+            } else {
+                ("正常回答完毕".to_string(), "流式完成".to_string(), None)
+            }
+        }
+        "tool_calls" | "tool_use" => (
+            format!("触发工具调用（{} 次）", tool_call_count.max(1)),
+            "调用工具".to_string(),
+            None,
+        ),
+        "length" | "max_tokens" | "incomplete" => (
+            "达到最大输出长度被截断".to_string(),
+            "长度截断".to_string(),
+            Some("模型输出触达 max_tokens 上限被截断，请在客户端调大「最大输出 Token」后重试。".to_string()),
+        ),
+        "content_filter" => (
+            "触发内容安全过滤".to_string(),
+            "安全过滤".to_string(),
+            Some("学校或移动云安全围栏拦截了该次生成内容。".to_string()),
+        ),
+        other => (
+            format!("结束状态: {other}"),
+            format!("结束({other})"),
+            None,
+        ),
+    }
+}
+
+fn extract_non_stream_metrics(
+    bytes: &[u8],
+    total_ms: u64,
+    request_model: Option<String>,
+    estimated_input_tokens: Option<u64>,
+    request_kind: &str,
+) -> Option<LogMetricsUpdate> {
+    let val = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let usage = val
+        .get("usage")
+        .or_else(|| val.get("response").and_then(|r| r.get("usage")));
+    let input_tokens = usage
+        .and_then(|u| {
+            u.get("prompt_tokens")
+                .or_else(|| u.get("input_tokens"))
+                .and_then(|x| x.as_u64())
+        })
+        .or(estimated_input_tokens);
+    let output_tokens = usage.and_then(|u| {
+        u.get("completion_tokens")
+            .or_else(|| u.get("output_tokens"))
+            .and_then(|x| x.as_u64())
+    });
+    let reasoning_tokens = usage.and_then(|u| {
+        u.get("completion_tokens_details")
+            .or_else(|| u.get("output_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(|x| x.as_u64())
+    });
+    let cached_tokens = usage.and_then(|u| {
+        u.get("prompt_tokens_details")
+            .or_else(|| u.get("input_tokens_details"))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|x| x.as_u64())
+            .or_else(|| {
+                u.get("prompt_cache_hit_tokens")
+                    .or_else(|| u.get("cache_read_input_tokens"))
+                    .and_then(|x| x.as_u64())
+            })
+    });
+    let ttft_ms = usage
+        .and_then(|u| u.get("time_to_first_token_ms").and_then(|x| x.as_u64()))
+        .or(Some(total_ms));
+    let upstream_tpot = usage
+        .and_then(|u| u.get("time_per_output_token_ms").and_then(|x| x.as_f64()))
+        .filter(|v| *v > 0.0);
+    let model = val
+        .get("model")
+        .and_then(|m| m.as_str())
+        .map(|s| s.to_string())
+        .or(request_model);
+    let finish_raw = val
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(|s| s.as_str())
+        .or_else(|| val.get("stop_reason").and_then(|s| s.as_str()))
+        .unwrap_or("stop")
+        .to_string();
+    let (finish_label, _, err_detail) = describe_finish_reason(&finish_raw, 0, 1, 0);
+    let tps = compute_tokens_per_sec(output_tokens, total_ms, None, upstream_tpot);
+
+    Some(LogMetricsUpdate {
+        duration_ms: total_ms,
+        note: Some("非流式完成".to_string()),
+        model,
+        request_kind: Some(request_kind.to_string()),
+        finish_reason: Some(finish_raw),
+        finish_label: Some(finish_label),
+        ttft_ms,
+        tokens_per_sec: tps,
+        input_tokens,
+        output_tokens,
+        reasoning_tokens,
+        cached_tokens,
+        tokens_estimated: Some(usage.is_none()),
+        error_detail: err_detail,
+        ..Default::default()
+    })
+}
+
+fn compute_tokens_per_sec(
+    output_tokens: Option<u64>,
+    total_ms: u64,
+    ttft_ms: Option<u64>,
+    upstream_tpot_ms: Option<f64>,
+) -> Option<f64> {
+    if let Some(out) = output_tokens {
+        if out > 0 {
+            let gen_ms = match ttft_ms {
+                Some(t) if total_ms > t + 5 => total_ms - t,
+                _ => total_ms.max(1),
+            };
+            let raw = (out as f64) / (gen_ms as f64 / 1000.0);
+            return Some((raw * 10.0).round() / 10.0);
+        }
+    }
+    if let Some(tpot) = upstream_tpot_ms {
+        if tpot > 0.0 {
+            let raw = 1000.0 / tpot;
+            return Some((raw * 10.0).round() / 10.0);
+        }
+    }
+    None
+}
+
+fn extract_u64_json_field(raw: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let after_colon = rest.strip_prefix(':')?.trim_start();
+    let digits: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
     }
 }
 
@@ -1013,6 +1986,46 @@ mod sse_tests {
         assert!(collected.contains("\"type\":\"content_block_stop\",\"index\":0"));
         assert!(collected.contains("\"stop_reason\":\"tool_use\""));
         assert!(collected.contains("event: message_stop"));
+    }
+
+    #[test]
+    fn extracts_metrics_from_wrdvpn_truncated_usage_tail() {
+        let truncated = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1798197471,"model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":31,"completion_tokens":37,"total_tokens":68,"completion_tokens_details":{"reasoning_tokens":25},"time_to_first_token_ms":350,"time_per_output_t"#;
+        assert_eq!(extract_u64_json_field(truncated, "prompt_tokens"), Some(31));
+        assert_eq!(extract_u64_json_field(truncated, "completion_tokens"), Some(37));
+        assert_eq!(extract_u64_json_field(truncated, "reasoning_tokens"), Some(25));
+        assert_eq!(extract_u64_json_field(truncated, "time_to_first_token_ms"), Some(350));
+
+        let speed = compute_tokens_per_sec(Some(37), 1350, Some(350), None).unwrap();
+        assert!((speed - 37.0).abs() < 0.01);
+        let speed_tpot = compute_tokens_per_sec(None, 1350, Some(350), Some(20.0)).unwrap();
+        assert!((speed_tpot - 50.0).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn does_not_fake_stop_when_reasoning_only_stream_aborts_prematurely() {
+        let raw_chunks = vec![
+            Ok(axum::body::Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl-abort\",\"object\":\"chat.completion.chunk\",\"created\":1798220400,\"model\":\"deepseek-v4.1-flash-1017\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"Let me inspect the repository...\"},\"finish_reason\":null}]}\n\n",
+            )),
+        ];
+
+        let mut sanitized = SseSanitizerStream::new(stream::iter(raw_chunks));
+        let mut saw_error = false;
+        let mut collected = String::new();
+        while let Some(item) = sanitized.next().await {
+            match item {
+                Ok(bytes) => collected.push_str(&String::from_utf8(bytes.to_vec()).unwrap()),
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+                    saw_error = true;
+                }
+            }
+        }
+
+        assert!(saw_error, "expected UnexpectedEof error when stream aborts during reasoning");
+        assert!(!collected.contains("\"finish_reason\":\"stop\""));
+        assert!(!collected.contains("data: [DONE]"));
     }
 }
 

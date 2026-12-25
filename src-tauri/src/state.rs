@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, RwLock};
 
 pub const APP_ID: &str = "hfut-ai4s-helper";
 pub const APP_NAME: &str = "合肥工业大学AI4S使用助手";
-pub const APP_VERSION: &str = "1.2.4";
+pub const APP_VERSION: &str = "1.2.5";
 pub const APP_IDENTIFIER: &str = "cn.edu.hfut.ai4s-helper";
 pub const DEFAULT_PORT: u16 = 8787;
 pub const PORT_FALLBACK_START: u16 = 8787;
@@ -39,6 +39,60 @@ pub struct RequestLog {
     pub status: u16,
     pub duration_ms: u64,
     pub note: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub request_kind: String,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub finish_label: Option<String>,
+    #[serde(default)]
+    pub ttft_ms: Option<u64>,
+    #[serde(default)]
+    pub tokens_per_sec: Option<f64>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default)]
+    pub cached_tokens: Option<u64>,
+    #[serde(default)]
+    pub tokens_estimated: bool,
+    #[serde(default)]
+    pub reasoning_chars: u64,
+    #[serde(default)]
+    pub content_chars: u64,
+    #[serde(default)]
+    pub tool_call_count: u32,
+    #[serde(default)]
+    pub chunk_count: u64,
+    #[serde(default)]
+    pub error_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LogMetricsUpdate {
+    pub duration_ms: u64,
+    pub note: Option<String>,
+    pub model: Option<String>,
+    pub request_kind: Option<String>,
+    pub finish_reason: Option<String>,
+    pub finish_label: Option<String>,
+    pub ttft_ms: Option<u64>,
+    pub tokens_per_sec: Option<f64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub tokens_estimated: Option<bool>,
+    pub reasoning_chars: Option<u64>,
+    pub content_chars: Option<u64>,
+    pub tool_call_count: Option<u32>,
+    pub chunk_count: Option<u64>,
+    pub error_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +158,8 @@ pub struct StatusSnapshot {
     pub shortcut_prompted: bool,
     pub last_verified_at: Option<String>,
     pub total_requests: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
     pub logs: Vec<RequestLog>,
 }
 
@@ -116,6 +172,8 @@ pub struct InnerState {
     pub cookies: HashMap<String, String>,
     pub last_verified_at: Option<String>,
     pub total_requests: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
     pub next_log_id: u64,
     pub logs: VecDeque<RequestLog>,
     pub proxy_shutdown: Option<oneshot::Sender<()>>,
@@ -160,6 +218,8 @@ impl SharedState {
             cookies: HashMap::new(),
             last_verified_at: None,
             total_requests: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
             next_log_id: 1,
             logs: VecDeque::with_capacity(MAX_LOGS),
             proxy_shutdown: None,
@@ -272,6 +332,8 @@ impl SharedState {
             shortcut_prompted: guard.config.shortcut_prompted,
             last_verified_at: guard.last_verified_at.clone(),
             total_requests: guard.total_requests,
+            total_input_tokens: guard.total_input_tokens,
+            total_output_tokens: guard.total_output_tokens,
             logs: guard.logs.iter().cloned().collect(),
         }
     }
@@ -502,7 +564,20 @@ impl SharedState {
         status: u16,
         duration_ms: u64,
         note: impl Into<String>,
-    ) {
+    ) -> u64 {
+        self.push_log_with_model(method, path, status, duration_ms, note, None)
+            .await
+    }
+
+    pub async fn push_log_with_model(
+        &self,
+        method: &str,
+        path: &str,
+        status: u16,
+        duration_ms: u64,
+        note: impl Into<String>,
+        model: Option<String>,
+    ) -> u64 {
         let mut guard = self.inner.write().await;
         guard.total_requests += 1;
         let id = guard.next_log_id;
@@ -518,7 +593,82 @@ impl SharedState {
             status,
             duration_ms,
             note: note.into(),
+            model,
+            request_kind: String::new(),
+            finish_reason: None,
+            finish_label: None,
+            ttft_ms: None,
+            tokens_per_sec: None,
+            input_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cached_tokens: None,
+            tokens_estimated: false,
+            reasoning_chars: 0,
+            content_chars: 0,
+            tool_call_count: 0,
+            chunk_count: 0,
+            error_detail: None,
         });
+        id
+    }
+
+    pub async fn update_log_metrics(&self, log_id: u64, metrics: LogMetricsUpdate) {
+        let mut guard = self.inner.write().await;
+        if let Some(entry) = guard.logs.iter_mut().find(|l| l.id == log_id) {
+            entry.duration_ms = metrics.duration_ms;
+            if let Some(note) = metrics.note {
+                entry.note = note;
+            }
+            if metrics.model.is_some() {
+                entry.model = metrics.model;
+            }
+            if let Some(kind) = metrics.request_kind {
+                entry.request_kind = kind;
+            }
+            if metrics.finish_reason.is_some() {
+                entry.finish_reason = metrics.finish_reason;
+            }
+            if metrics.finish_label.is_some() {
+                entry.finish_label = metrics.finish_label;
+            }
+            if metrics.ttft_ms.is_some() {
+                entry.ttft_ms = metrics.ttft_ms;
+            }
+            if metrics.tokens_per_sec.is_some() {
+                entry.tokens_per_sec = metrics.tokens_per_sec;
+            }
+            if let Some(inp) = metrics.input_tokens {
+                entry.input_tokens = Some(inp);
+            }
+            if let Some(out) = metrics.output_tokens {
+                entry.output_tokens = Some(out);
+            }
+            if metrics.reasoning_tokens.is_some() {
+                entry.reasoning_tokens = metrics.reasoning_tokens;
+            }
+            if metrics.cached_tokens.is_some() {
+                entry.cached_tokens = metrics.cached_tokens;
+            }
+            if let Some(est) = metrics.tokens_estimated {
+                entry.tokens_estimated = est;
+            }
+            if let Some(rc) = metrics.reasoning_chars {
+                entry.reasoning_chars = rc;
+            }
+            if let Some(cc) = metrics.content_chars {
+                entry.content_chars = cc;
+            }
+            if let Some(tc) = metrics.tool_call_count {
+                entry.tool_call_count = tc;
+            }
+            if let Some(ch) = metrics.chunk_count {
+                entry.chunk_count = ch;
+            }
+            if metrics.error_detail.is_some() {
+                entry.error_detail = metrics.error_detail;
+            }
+        }
     }
 
     pub async fn save_config(&self) -> Result<(), String> {
