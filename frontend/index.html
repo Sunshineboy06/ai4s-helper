@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>合肥工业大学AI4S使用助手</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Frosted Sidebar (seamless, no hard divider — Learning OS style) -->
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <img class="brand-logo" src="logo.png" alt="AI4S" width="36" height="36">
+        <div class="brand-copy">
+          <strong>AI4S 使用助手</strong>
+          <span>合肥工业大学</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-label="页面导航" aria-orientation="vertical">
+        <button type="button" class="nav-item" role="tab" id="nav-start" data-view="start" aria-selected="true" tabindex="0">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8Z"/></svg>
+          <span>开始使用</span>
+        </button>
+        <button type="button" class="nav-item" role="tab" id="nav-guides" data-view="guides" aria-selected="false" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg>
+          <span>接入指南</span>
+        </button>
+        <button type="button" class="nav-item" role="tab" id="nav-learningos" data-view="learningos" aria-selected="false" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg>
+          <span>Learning OS</span>
+          <span class="nav-pill-tag">校友</span>
+        </button>
+        <button type="button" class="nav-item" role="tab" id="nav-logs" data-view="logs" aria-selected="false" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          <span>转发记录</span>
+          <span class="nav-count" id="navLogCount" hidden>0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="status-pill" id="proxyPill" title="本机代理监听状态">
+          <span class="status-dot" id="proxyDot" aria-hidden="true"></span>
+          <div class="status-pill-copy">
+            <strong id="sidebarStatusTitle">等待登录</strong>
+            <span id="proxyPillText">127.0.0.1:8787</span>
+          </div>
+        </div>
+        <button type="button" class="nav-item nav-utility" id="createShortcutBtn">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><path d="m10 11 2-2 2 2M12 9v5"/></svg>
+          <span id="createShortcutLabel">创建桌面快捷方式</span>
+        </button>
+        <button type="button" class="nav-item nav-utility" id="openSettingsBtn">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>代理设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Scrollable Canvas -->
+    <main class="main-canvas">
+      <!-- ==================== VIEW 1: 开始使用（醒目三步引导） ==================== -->
+      <section class="view-page" role="tabpanel" id="view-start" aria-labelledby="nav-start" tabindex="0">
+        <div class="page-wrap">
+          <!-- Calm Sky Hero Banner -->
+          <header class="hero-stage" id="heroStage" data-state="disconnected">
+            <div class="hero-top-row">
+              <span class="hero-chip" id="heroChip">
+                <i aria-hidden="true"></i>
+                <span id="heroChipText">准备就绪 · 本机 127.0.0.1:8787</span>
+              </span>
+              <span class="hero-quiet" id="heroQuietMeta">纯本机运行 · 不存密码</span>
+            </div>
+            <h1 class="hero-title" id="heroTitle">三步连上学校 AI4S，校外也能免费用大模型</h1>
+            <p class="hero-sub" id="heroSub">
+              免申请客户端 VPN、免手动抓包。按下面 1 → 2 → 3 顺序操作，约 30 秒就能把合工大每天 1 亿免费 Token 接入 Learning OS 或其他 AI 工具。
+            </p>
+            <p class="hero-err" id="proxyErrorBanner" hidden></p>
+          </header>
+
+          <!-- Clear 3-Step Vertical Glass Flow -->
+          <div class="steps-flow">
+            <!-- STEP 1 -->
+            <article class="glass-card step-block" id="step1Block" data-step="active">
+              <div class="step-main">
+                <div class="step-badge" id="step1Badge">1</div>
+                <div class="step-body">
+                  <div class="step-title-row">
+                    <h2>登录合工大 WebVPN</h2>
+                    <span class="soft-tag" id="step1Tag">当前步骤</span>
+                  </div>
+                  <p class="step-desc" id="step1Desc">
+                    点击右侧按钮，在弹出的学校统一身份认证窗口登录；认证通过后窗口会自动关闭，后台自动保活。
+                  </p>
+                  <div class="inline-meta" id="sessionMeta" hidden>
+                    <span>票据 <code id="ticketPreview">——</code></span>
+                    <span>最近校验 <strong id="lastVerified">——</strong></span>
+                  </div>
+                </div>
+                <div class="step-actions">
+                  <button type="button" class="pill pill-primary" id="loginBtn">登录 WebVPN</button>
+                  <button type="button" class="pill pill-subtle" id="checkSessionBtn" hidden>检查保活</button>
+                </div>
+              </div>
+
+              <!-- Optional Local Encrypted CAS Autofill -->
+              <div class="step-extra cas-autofill-wrap">
+                <div class="saved-strip" id="casSavedBar" hidden>
+                  <span>已本机加密保存学号 <code id="casUserPreview">——</code>，打开登录窗时自动预填</span>
+                  <div class="strip-actions">
+                    <button type="button" class="text-link" id="editCasBtn">修改</button>
+                    <button type="button" class="text-link danger-link" id="clearCasBtn">清除</button>
+                  </div>
+                </div>
+
+                <details class="quiet-fold" id="casFold">
+                  <summary id="casFoldSummary">记住学号和密码，下次重登自动填入（Windows 加密存本机，不上传）</summary>
+                  <form class="cas-form" id="casForm">
+                    <input type="text" id="casUserInput" class="well-input" placeholder="合工大学号 / 工号" autocomplete="off" spellcheck="false" required>
+                    <input type="password" id="casPassInput" class="well-input" placeholder="统一身份认证密码" autocomplete="off" required>
+                    <button type="submit" class="pill pill-subtle pill-sm" id="saveCasBtn">加密保存</button>
+                  </form>
+                  <p class="inline-feedback" id="casFeedback" role="status"></p>
+                </details>
+              </div>
+            </article>
+
+            <!-- STEP 2 -->
+            <article class="glass-card step-block" id="step2Block" data-step="pending">
+              <div class="step-main">
+                <div class="step-badge" id="step2Badge">2</div>
+                <div class="step-body">
+                  <div class="step-title-row">
+                    <h2>填入你的 AI4S 密钥（仅需一次）</h2>
+                    <span class="soft-tag" id="step2Tag">第二步</span>
+                  </div>
+                  <p class="step-desc" id="step2Desc">
+                    点右侧打开学校 AI4S 平台复制 <code>sk-</code> 密钥，验证保存后后续自动复用，并自动同步给 <strong>Learning OS</strong>。
+                  </p>
+                </div>
+                <div class="step-actions">
+                  <button type="button" class="pill pill-subtle" id="openPlatformBtn">打开平台取密钥 ↗</button>
+                </div>
+              </div>
+
+              <div class="step-extra">
+                <!-- Saved State (compact & clean once configured) -->
+                <div class="sync-ready-bar" id="syncedSummary" hidden>
+                  <div class="sync-ready-copy">
+                    <strong>密钥已加密保存在本机，无需重复填写</strong>
+                    <span>当前密钥 <code id="syncedKeyPreview">——</code> · 同步接口 <code id="syncEndpointValue">127.0.0.1:8787/local/sync</code></span>
+                  </div>
+                  <div class="strip-actions">
+                    <button type="button" class="pill pill-white pill-sm" id="retestSavedKeyBtn">测试连通</button>
+                    <button type="button" class="text-link" id="changeKeyBtn">更换密钥</button>
+                    <button type="button" class="text-link danger-link" id="clearSyncedKeyBtn">清除</button>
+                  </div>
+                </div>
+
+                <!-- Input Form (shown only before first save or when clicking "更换密钥") -->
+                <div class="key-editor" id="keyEditor">
+                  <form class="well-form" id="testForm">
+                    <label class="sr-only" for="testKeyInput">学校 AI4S API 密钥</label>
+                    <input
+                      type="password"
+                      id="testKeyInput"
+                      class="well-input"
+                      placeholder="粘贴你的 sk-... 密钥（填一次即可加密保存并同步）"
+                      autocomplete="off"
+                      spellcheck="false"
+                    >
+                    <button type="submit" class="pill pill-primary" id="testSubmitBtn">验证并保存</button>
+                  </form>
+
+                  <div class="sync-controls">
+                    <label class="check-toggle">
+                      <input type="checkbox" id="saveForSyncCheck" checked>
+                      <span>加密保存在本机，后续免重填并自动同步给 <strong>Learning OS</strong></span>
+                    </label>
+                    <button type="button" class="text-link" id="cancelChangeKeyBtn" hidden>取消</button>
+                  </div>
+                </div>
+
+                <div class="test-feedback" id="testResult" hidden>
+                  <p id="testMsg"></p>
+                  <div class="chip-row" id="modelChips"></div>
+                </div>
+              </div>
+            </article>
+
+            <!-- STEP 3 -->
+            <article class="glass-card step-block" id="step3Block" data-step="pending">
+              <div class="step-main">
+                <div class="step-badge" id="step3Badge">3</div>
+                <div class="step-body">
+                  <div class="step-title-row">
+                    <h2>在客户端中直接开始使用</h2>
+                    <span class="soft-tag" id="step3Tag">第三步</span>
+                  </div>
+                  <p class="step-desc" id="step3Desc">
+                    复制下方本机地址填进 Learning OS、Cherry Studio、Chatbox 或 Claude Code；本软件最小化到托盘后持续生效。
+                  </p>
+                </div>
+              </div>
+
+              <div class="step-extra">
+                <div class="well-copy-bar">
+                  <span class="well-k">本机 Base URL</span>
+                  <code class="well-v" id="baseUrlValue">http://127.0.0.1:8787/v1</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="baseUrlValue" aria-label="复制本机 API 地址">复制地址</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+
+                <div class="quick-links-row">
+                  <button type="button" class="pill pill-soft pill-sm" id="jumpGuidesBtn">查看各客户端配置步骤</button>
+                  <button type="button" class="pill pill-subtle pill-sm" id="jumpLearningOsBtn">了解校友作品 Learning OS</button>
+                  <button type="button" class="text-link" id="quickShortcutBtn">创建桌面快捷方式</button>
+                  <button type="button" class="text-link" id="quickOpenHfutGuideBtn">打开合工大校友适配官网 ↗</button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <p class="calm-foot" id="calmFootNote">
+            点击窗口右上角关闭时，助手会安静隐藏到右下角系统托盘并在后台持续服务；右键托盘图标可完全退出。
+          </p>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: 接入指南 ==================== -->
+      <section class="view-page" role="tabpanel" id="view-guides" aria-labelledby="nav-guides" hidden="until-found">
+        <div class="page-wrap">
+          <header class="view-head">
+            <h1>客户端接入指南</h1>
+            <p>所有协议均通过本机 <code>127.0.0.1</code> 零缓冲流式透传，端口修改后下方地址会自动同步更新。</p>
+          </header>
+
+          <!-- Segmented Pill Tabs -->
+          <div class="seg-tabs" role="tablist" aria-label="选择 AI 客户端">
+            <button type="button" class="seg-tab" role="tab" id="ctab-learningos" aria-selected="true" tabindex="0">Learning OS</button>
+            <button type="button" class="seg-tab" role="tab" id="ctab-cherry" aria-selected="false" tabindex="-1">Cherry Studio</button>
+            <button type="button" class="seg-tab" role="tab" id="ctab-chatbox" aria-selected="false" tabindex="-1">Chatbox / 通用</button>
+            <button type="button" class="seg-tab" role="tab" id="ctab-claude" aria-selected="false" tabindex="-1">Claude Code</button>
+            <button type="button" class="seg-tab" role="tab" id="ctab-codex" aria-selected="false" tabindex="-1">Codex / SDK</button>
+          </div>
+
+          <!-- Client Panel 1: Learning OS -->
+          <div role="tabpanel" id="cpanel-learningos" aria-labelledby="ctab-learningos" tabindex="0">
+            <article class="glass-card guide-card">
+              <div class="guide-card-head">
+                <h2>Learning OS（合工大校友推荐）</h2>
+                <span class="soft-tag is-ok">支持自动同步</span>
+              </div>
+              <p class="guide-lead">
+                在「开始使用」中完成 WebVPN 登录并验证保存密钥后，支持本助手的 Learning OS 版本可自动读取配置；你也可以按下面步骤手动填入。
+              </p>
+              <ol class="num-steps">
+                <li>打开 Learning OS → 进入 <strong>设置 › AI › 自己填 API Key</strong>。</li>
+                <li><strong>校外环境（配合本助手）</strong>：接口地址填下方本机地址，API Key 填你的 <code>sk-...</code>，模型名称填 <code>DeepSeek-V4.1-Flash</code>，点击「保存服务商」。</li>
+                <li><strong>校园网内直连</strong>：直接在「常用平台」里点内置的 <strong>合肥工业大学 AI4S 平台</strong> 预设，无需开启本助手。</li>
+              </ol>
+              <div class="well-stack">
+                <div class="well-copy-bar">
+                  <span class="well-k">接口地址</span>
+                  <code class="well-v" id="learningosUrl">http://127.0.0.1:8787/v1</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="learningosUrl" aria-label="复制 Learning OS 接口地址">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">推荐模型</span>
+                  <code class="well-v" id="learningosModel">DeepSeek-V4.1-Flash</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="learningosModel" aria-label="复制推荐模型名称">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+              <div class="guide-card-foot">
+                <button type="button" class="pill pill-primary pill-sm" id="openHfutGuideFromTabBtn">打开合工大校友图文适配教程 ↗</button>
+              </div>
+            </article>
+          </div>
+
+          <!-- Client Panel 2: Cherry Studio -->
+          <div role="tabpanel" id="cpanel-cherry" aria-labelledby="ctab-cherry" hidden="until-found">
+            <article class="glass-card guide-card">
+              <div class="guide-card-head">
+                <h2>Cherry Studio</h2>
+                <span class="soft-tag">OpenAI 兼容</span>
+              </div>
+              <ol class="num-steps">
+                <li>打开 Cherry Studio → 左下角「设置」→「模型服务」→ 选择 <strong>OpenAI</strong>（或新增兼容供应商）。</li>
+                <li>「API 密钥」填入你在合工大 AI4S 平台申请的 <code>sk-...</code> 密钥。</li>
+                <li>「API 地址」填入下方本机地址，点击「管理」添加对应模型即可开始对话。</li>
+              </ol>
+              <div class="well-stack">
+                <div class="well-copy-bar">
+                  <span class="well-k">API 地址</span>
+                  <code class="well-v" id="cherryUrl">http://127.0.0.1:8787/v1</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="cherryUrl" aria-label="复制 Cherry Studio API 地址">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">常用模型</span>
+                  <code class="well-v" id="cherryModel">DeepSeek-V4.1-Flash</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="cherryModel" aria-label="复制模型名称">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Client Panel 3: Chatbox / General -->
+          <div role="tabpanel" id="cpanel-chatbox" aria-labelledby="ctab-chatbox" hidden="until-found">
+            <article class="glass-card guide-card">
+              <div class="guide-card-head">
+                <h2>Chatbox / Cursor / 通用客户端</h2>
+                <span class="soft-tag">OpenAI 兼容</span>
+              </div>
+              <ol class="num-steps">
+                <li>在客户端模型设置中选择 <strong>OpenAI API 兼容模式</strong>。</li>
+                <li>将 API Host / Base URL 改为下方地址，API Key 填你自己的 <code>sk-...</code>。</li>
+                <li>如果客户端本身会自动拼 <code>/v1/chat/completions</code>，去掉末尾 <code>/v1</code> 也同样兼容。</li>
+              </ol>
+              <div class="well-stack">
+                <div class="well-copy-bar">
+                  <span class="well-k">Base URL</span>
+                  <code class="well-v" id="chatboxUrl">http://127.0.0.1:8787/v1</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="chatboxUrl" aria-label="复制 Base URL">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">平台模型</span>
+                  <code class="well-v" id="altModels">DeepSeek-V4.1-Flash / GLM-5.3 / GLM-5.3-Flash / Qwen3.8-Flash</code>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Client Panel 4: Claude Code -->
+          <div role="tabpanel" id="cpanel-claude" aria-labelledby="ctab-claude" hidden="until-found">
+            <article class="glass-card guide-card">
+              <div class="guide-card-head">
+                <h2>Claude Code</h2>
+                <span class="soft-tag">Anthropic 协议原生透传</span>
+              </div>
+              <p class="guide-lead" id="claudeGuideLead">合工大 AI4S 平台原生支持 <code>/v1/messages</code>，在 PowerShell 中设置以下环境变量后直接运行 <code>claude</code>：</p>
+              <div class="dark-code-wrap">
+                <pre><code id="claudeSnippet">$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"
+$env:ANTHROPIC_AUTH_TOKEN="粘贴你的sk密钥"
+$env:ANTHROPIC_MODEL="DeepSeek-V4.1-Flash"
+claude</code></pre>
+                <span class="copy-wrap code-copy">
+                  <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="claudeSnippet" aria-label="复制 Claude Code 命令">复制</button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Client Panel 5: Codex / SDK -->
+          <div role="tabpanel" id="cpanel-codex" aria-labelledby="ctab-codex" hidden="until-found">
+            <article class="glass-card guide-card">
+              <div class="guide-card-head">
+                <h2>Codex CLI / OpenAI Python SDK</h2>
+                <span class="soft-tag">支持 Chat 与 Responses</span>
+              </div>
+              <p class="guide-lead">直接在代码里把 <code>base_url</code> 指向本机代理，完整支持流式输出与思考内容：</p>
+              <div class="dark-code-wrap">
+                <pre><code id="sdkSnippet">from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8787/v1",
+    api_key="粘贴你的sk密钥",
+)
+resp = client.chat.completions.create(
+    model="DeepSeek-V4.1-Flash",
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(resp.choices[0].message.content)</code></pre>
+                <span class="copy-wrap code-copy">
+                  <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="sdkSnippet" aria-label="复制 Python SDK 示例">复制</button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: Learning OS 校友介绍 ==================== -->
+      <section class="view-page" role="tabpanel" id="view-learningos" aria-labelledby="nav-learningos" hidden="until-found">
+        <div class="page-wrap">
+          <header class="los-hero">
+            <span class="hero-chip"><i aria-hidden="true"></i>合工大校友自研 · 本地优先 · 免费开源</span>
+            <h1>Learning OS</h1>
+            <p class="los-slogan">把散落的学习，安静地收在一起。</p>
+            <p class="hero-sub">
+              一款面向大学生的桌面端本地优先 AI 学习系统。搭配合工大 AI4S 每天 1 亿免费 Token，把你的课件、板书、外刊阅读、四六级写译与期末复习全部连成闭环。
+            </p>
+            <div class="los-hero-actions">
+              <button type="button" class="pill pill-primary pill-lg" id="openHfutGuideBtn">查看合工大专属适配指南 &amp; 下载 ↗</button>
+              <button type="button" class="pill pill-glass pill-lg" id="openLearningOsHomeBtn">访问 Learning OS 官网 ↗</button>
+            </div>
+          </header>
+
+          <div class="feature-grid">
+            <article class="glass-card feature-card">
+              <h3>一讲一页课堂与 3D 图解</h3>
+              <p>课件、板书照片、录音转写与课上提问收在同一讲里。高数、线代、大物卡住时划选公式直接问，空间曲面与立体几何可画成可旋转的 3D 图示。</p>
+            </article>
+            <article class="glass-card feature-card">
+              <h3>外刊精读与四六级备考</h3>
+              <p>内置人民日报与科普外刊推送，点词查释义连原句收进词本；同一篇文章继续盲听、精听、跟读复述，四六级作文和翻译直接交给 AI 批改。</p>
+            </article>
+            <article class="glass-card feature-card">
+              <h3>平时积累，考前兑现</h3>
+              <p>新建一场期中/期末考试，勾上要考的几讲，平时零散留下的提问、板书和错题自动汇聚成诊断测试、考前一晚清单与当天早晨速记。</p>
+            </article>
+            <article class="glass-card feature-card">
+              <h3>Ice 个人管家 · 自动同步 AI4S</h3>
+              <p>所有资料留在本机，无需注册云账号。Ice 桌宠管家理解你当前看的页面与课程；配合本助手验证密钥后，支持自动同步合工大 AI4S 配置。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: 转发记录 ==================== -->
+      <section class="view-page" role="tabpanel" id="view-logs" aria-labelledby="nav-logs" hidden="until-found">
+        <div class="page-wrap">
+          <header class="view-head view-head-row">
+            <div>
+              <h1>实时转发记录</h1>
+              <p>记录每次通过本机代理发往学校 AI4S 平台的请求状态与耗时，不记录任何密钥与对话内容。</p>
+            </div>
+            <button type="button" class="pill pill-subtle pill-sm" id="clearLogsBtn">清空记录</button>
+          </header>
+
+          <div class="stats-grid">
+            <div class="glass-card stat-card">
+              <span>本地监听</span>
+              <strong id="statPort">127.0.0.1:8787</strong>
+            </div>
+            <div class="glass-card stat-card">
+              <span>累计转发</span>
+              <strong id="totalRequests">0</strong>
+            </div>
+            <div class="glass-card stat-card">
+              <span>自动同步</span>
+              <strong id="statSync">未保存密钥</strong>
+            </div>
+          </div>
+
+          <article class="glass-card log-card">
+            <div class="log-list" id="logList" aria-live="polite">
+              <p class="empty-log">尚无请求。完成「开始使用」并在客户端发送一条消息后，这里会实时出现转发记录。</p>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal Dialog (Frosted Glass) -->
+  <dialog class="settings-dialog" id="settingsDialog" aria-labelledby="settingsTitle">
+    <form method="dialog" class="dialog-shell" id="settingsForm">
+      <div class="dialog-head">
+        <h2 id="settingsTitle">代理与高级设置</h2>
+        <button type="button" class="pill pill-subtle pill-sm" id="closeSettingsBtn">关闭</button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="field">
+          <label for="portInput">本地监听端口（1024–65535）</label>
+          <input type="number" id="portInput" class="well-input" min="1024" max="65535" required>
+        </div>
+
+        <div class="field">
+          <label for="upstreamInput">WebVPN 上游前缀（默认合工大 AI4S 平台）</label>
+          <input type="url" id="upstreamInput" class="well-input" required spellcheck="false">
+        </div>
+
+        <details class="manual-box">
+          <summary>备用：手动填入 WebVPN Cookie</summary>
+          <p class="step-desc" style="margin-top:8px">正常情况请直接使用「登录 WebVPN」。若遇特殊环境，可手动粘贴 <code>wengine_vpn_ticketwebvpn_hfut_edu_cn</code> 的值：</p>
+          <div class="well-form" style="margin-top:8px">
+            <input type="text" id="manualCookieInput" class="well-input" placeholder="粘贴 Cookie 值…" autocomplete="off" spellcheck="false">
+            <button type="button" class="pill pill-subtle pill-sm" id="applyCookieBtn">验证并应用</button>
+          </div>
+          <p class="inline-feedback" id="manualCookieFeedback" role="status"></p>
+        </details>
+
+        <p class="inline-feedback" id="settingsFeedback" role="status"></p>
+      </div>
+
+      <div class="dialog-foot">
+        <button type="button" class="text-link danger-link" id="logoutBtn">清除当前登录态</button>
+        <div class="dialog-foot-right">
+          <button type="button" class="pill pill-subtle pill-sm" id="resetDefaultBtn">恢复默认</button>
+          <button type="submit" class="pill pill-primary pill-sm" id="saveSettingsBtn">保存并应用</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

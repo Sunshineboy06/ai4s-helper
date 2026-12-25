@@ -1,0 +1,14 @@
+# Rust build artifacts
+/src-tauri/target/
+/src-tauri/gen/
+*.exe
+*.dmg
+*.app/
+/release-out/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+

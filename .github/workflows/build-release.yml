@@ -1,0 +1,115 @@
+name: Build Windows & macOS Releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.label }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: AppleSilicon
+            target: aarch64-apple-darwin
+            artifact: hfut-ai4s-helper-macos-arm64
+          - label: Intel
+            target: x86_64-apple-darwin
+            artifact: hfut-ai4s-helper-macos-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build macOS .app bundle
+        run: |
+          npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app
+
+      - name: Package reliable DMG via hdiutil
+        run: |
+          mkdir -p dmg-stage release-out
+          APP_PATH=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Found app bundle: $APP_PATH"
+          cp -R "$APP_PATH" dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create \
+            -volname "HFUT-AI4S-Helper" \
+            -srcfolder dmg-stage \
+            -ov \
+            -format UDZO \
+            "release-out/合肥工业大学AI4S使用助手-macOS-${{ matrix.label }}.dmg"
+          ls -lh release-out
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release-out/*.dmg
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build Windows single-file exe
+        shell: pwsh
+        run: |
+          Set-Location src-tauri
+          cargo build --release --features tauri/custom-protocol
+          New-Item -ItemType Directory -Path ../release-out -Force | Out-Null
+          Copy-Item target/release/hfut-ai-proxy.exe "../release-out/合肥工业大学AI4S使用助手-Windows-x64.exe" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hfut-ai4s-helper-windows-x64
+          path: release-out/*.exe
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-all/*
+          generate_release_notes: true
