@@ -1,20 +1,16 @@
 package cn.edu.hfut.ai4s.ui
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
-import android.webkit.ConsoleMessage
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -31,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,7 +45,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,11 +86,6 @@ fun WebVpnScreen(
     var manualVerifySeq by remember { mutableIntStateOf(0) }
     var hasTicketDetected by remember { mutableStateOf(false) }
     var lastProbeDiagnostic by remember { mutableStateOf<String?>(null) }
-    var domDiagText by remember { mutableStateOf("") }
-    var diagDismissed by remember { mutableStateOf(false) }
-    var blankDetected by remember { mutableStateOf(false) }
-    val httpErrors = remember { mutableStateListOf<String>() }
-    val consoleErrors = remember { mutableStateListOf<String>() }
     var statusTip by remember {
         mutableStateOf(
             if (isLoginMode) "请完成合工大统一身份认证，成功后将自动返回"
@@ -108,23 +96,6 @@ fun WebVpnScreen(
 
     val looksLoggedInOnWebVpn = remember(currentPageUrl) {
         isWebVpnLoggedInUrl(currentPageUrl)
-    }
-
-    // Automatically run DOM diagnostic 2.5s after page changes so blank SPA screens explain themselves
-    LaunchedEffect(currentPageUrl, isLoading) {
-        if (isLoading) return@LaunchedEffect
-        delay(2200)
-        val wv = webViewRef ?: return@LaunchedEffect
-        wv.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
-            val summary = formatDomDiagnostic(raw)
-            domDiagText = summary.text
-            if (summary.isBlank && !isLoginMode) {
-                blankDetected = true
-                diagDismissed = false
-            } else if (!summary.isBlank) {
-                blankDetected = false
-            }
-        }
     }
 
     // Poll CookieManager in login mode to capture HttpOnly wengine_vpn_ticketwebvpn_hfut_edu_cn
@@ -231,37 +202,19 @@ fun WebVpnScreen(
                     } else {
                         TextButton(
                             onClick = {
-                                blankDetected = true
-                                diagDismissed = false
-                                webViewRef?.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
-                                    domDiagText = formatDomDiagnostic(raw).text
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) {
-                            Text("诊断", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        TextButton(
-                            onClick = {
                                 try {
                                     val urlToOpen = currentPageUrl.ifBlank { targetUrl }
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)))
                                 } catch (_: Exception) {
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Text("浏览器", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                         TextButton(
-                            onClick = {
-                                httpErrors.clear()
-                                consoleErrors.clear()
-                                blankDetected = false
-                                diagDismissed = false
-                                webViewRef?.reload()
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            onClick = { webViewRef?.reload() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Text("刷新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -296,37 +249,19 @@ fun WebVpnScreen(
                         .weight(1f),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            // CRITICAL: Without MATCH_PARENT layoutParams, Compose AndroidView defaults
+                            // WebView to WRAP_CONTENT, causing Chromium to resolve CSS 100%/100vh as 0px
+                            // and rendering both HFUT CAS login and AI4S React SPA as blank screens.
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             webViewRef = this
-                            // Enable temporary DevTools inspection on test build (turn off before final release)
-                            WebView.setWebContentsDebuggingEnabled(true)
-                            configureWebView(this, isPlatformPage = !isLoginMode)
+                            configureWebView(this)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     loadProgress = newProgress
                                     isLoading = newProgress < 100
-                                }
-
-                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                    val level = consoleMessage?.messageLevel()
-                                    val msg = consoleMessage?.message().orEmpty().trim()
-                                    val src = consoleMessage?.sourceId().orEmpty().substringAfterLast('/')
-                                    val line = consoleMessage?.lineNumber() ?: 0
-                                    if (msg.isNotBlank() &&
-                                        (level == ConsoleMessage.MessageLevel.ERROR ||
-                                            (level == ConsoleMessage.MessageLevel.WARNING &&
-                                                (msg.contains("CORS", ignoreCase = true) ||
-                                                    msg.contains("blocked", ignoreCase = true) ||
-                                                    msg.contains("module", ignoreCase = true))))
-                                    ) {
-                                        val entry = "[$src:$line] ${msg.take(120)}"
-                                        if (consoleErrors.size >= 6) consoleErrors.removeAt(0)
-                                        if (!consoleErrors.contains(entry)) consoleErrors.add(entry)
-                                        if (!isLoginMode && !msg.contains("Unexpected token '<'")) {
-                                            statusTip = "页面异常：${msg.take(60)}"
-                                            diagDismissed = false
-                                        }
-                                    }
-                                    return super.onConsoleMessage(consoleMessage)
                                 }
                             }
                             webViewClient = object : WebViewClient() {
@@ -342,16 +277,9 @@ fun WebVpnScreen(
                                 ) {
                                     super.onPageStarted(view, url, favicon)
                                     isLoading = true
-                                    blankDetected = false
                                     if (!url.isNullOrBlank()) {
                                         currentPageUrl = url
-                                        val lower = url.lowercase()
-                                        val isAuthPage = isAuthOrLoginUrl(lower)
-                                        view?.settings?.apply {
-                                            useWideViewPort = !isAuthPage && !isLoginMode
-                                            loadWithOverviewMode = !isAuthPage && !isLoginMode
-                                        }
-                                        if (!isLoginMode && isAuthPage) {
+                                        if (!isLoginMode && isAuthOrLoginUrl(url.lowercase())) {
                                             statusTip = "请先完成统一身份认证，成功后自动进入平台"
                                         }
                                     }
@@ -374,36 +302,8 @@ fun WebVpnScreen(
                                     error: WebResourceError?
                                 ) {
                                     super.onReceivedError(view, request, error)
-                                    val urlStr = request?.url?.toString().orEmpty()
-                                    val shortPath = urlStr.substringAfter("webvpn.hfut.edu.cn").take(64).ifBlank { urlStr.take(64) }
-                                    val errDesc = "NET(${error?.errorCode}) ${error?.description}: $shortPath"
                                     if (request?.isForMainFrame == true) {
                                         statusTip = "页面加载出错：${error?.description ?: "请检查网络"}"
-                                        diagDismissed = false
-                                    }
-                                    if (!urlStr.endsWith("favicon.ico")) {
-                                        if (httpErrors.size >= 8) httpErrors.removeAt(0)
-                                        if (!httpErrors.contains(errDesc)) httpErrors.add(errDesc)
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    super.onReceivedHttpError(view, request, errorResponse)
-                                    val code = errorResponse?.statusCode ?: 0
-                                    val urlStr = request?.url?.toString().orEmpty()
-                                    if (code >= 400 && !urlStr.endsWith("favicon.ico")) {
-                                        val shortPath = urlStr.substringAfter("webvpn.hfut.edu.cn").take(64).ifBlank { urlStr.take(64) }
-                                        val entry = "HTTP $code ${if (request?.isForMainFrame == true) "[主文档] " else ""}$shortPath"
-                                        if (httpErrors.size >= 8) httpErrors.removeAt(0)
-                                        if (!httpErrors.contains(entry)) httpErrors.add(entry)
-                                        if (request?.isForMainFrame == true) {
-                                            statusTip = "页面返回 HTTP $code"
-                                            diagDismissed = false
-                                        }
                                     }
                                 }
 
@@ -412,28 +312,14 @@ fun WebVpnScreen(
                                     handler: SslErrorHandler?,
                                     error: SslError?
                                 ) {
-                                    val entry = "SSL(${error?.primaryError}) ${error?.url.orEmpty().take(50)}"
-                                    if (httpErrors.size >= 8) httpErrors.removeAt(0)
-                                    if (!httpErrors.contains(entry)) httpErrors.add(entry)
-                                    statusTip = "SSL 证书异常（代码 ${error?.primaryError}）"
-                                    diagDismissed = false
+                                    statusTip = "SSL 证书校验失败（代码 ${error?.primaryError}）"
                                     handler?.cancel()
                                 }
 
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
-                                    if (!isLoginMode) {
-                                        view?.evaluateJavascript(
-                                            "(function(){if(window.__ai4sDiagHook)return;window.__ai4sDiagHook=1;window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;console.error('REJECT: '+(r&&(r.message||r.stack||String(r))||'unknown'));});window.addEventListener('error',function(e){if(e&&e.message)console.error('WINERR: '+e.message);});})();",
-                                            null
-                                        )
-                                    }
                                     val u = url.orEmpty().lowercase()
                                     if (isCasLoginUrl(u)) {
-                                        view?.settings?.apply {
-                                            useWideViewPort = false
-                                            loadWithOverviewMode = false
-                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
                                     }
                                 }
@@ -446,19 +332,10 @@ fun WebVpnScreen(
                                     }
                                     val u = url.orEmpty().lowercase()
                                     if (isCasLoginUrl(u)) {
-                                        view?.settings?.apply {
-                                            useWideViewPort = false
-                                            loadWithOverviewMode = false
-                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
                                     } else if (!isLoginMode && u.contains("webvpn.hfut.edu.cn") && !isAuthOrLoginUrl(u)) {
-                                        view?.settings?.apply {
-                                            useWideViewPort = true
-                                            loadWithOverviewMode = true
-                                        }
-                                        if (consoleErrors.isEmpty() && httpErrors.isEmpty()) {
-                                            statusTip = "查看额度与复制你的 sk- 密钥"
-                                        }
+                                        statusTip = "查看额度与复制你的 sk- 密钥"
+                                        view?.evaluateJavascript(buildPlatformHeightGuardJs(), null)
                                     }
                                     if (savedUsername.isNotBlank() &&
                                         savedPassword.isNotBlank() &&
@@ -470,100 +347,12 @@ fun WebVpnScreen(
                                             null
                                         )
                                     }
-                                    view?.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
-                                        val summary = formatDomDiagnostic(raw)
-                                        domDiagText = summary.text
-                                        if (summary.isBlank && !isLoginMode) {
-                                            blankDetected = true
-                                        }
-                                    }
                                 }
                             }
                             loadUrl(targetUrl)
                         }
                     }
                 )
-            }
-
-            // Diagnostic card for blank AI4S SPA screens / HTTP errors / JS errors
-            val shouldShowDiag = !isLoginMode && !diagDismissed &&
-                (blankDetected || httpErrors.isNotEmpty() || consoleErrors.isNotEmpty())
-            if (shouldShowDiag) {
-                val diagReport = buildString {
-                    if (domDiagText.isNotBlank()) appendLine(domDiagText)
-                    if (httpErrors.isNotEmpty()) {
-                        appendLine("HTTP/网络异常:")
-                        httpErrors.forEach { appendLine("• $it") }
-                    }
-                    if (consoleErrors.isNotEmpty()) {
-                        appendLine("JS 报错:")
-                        consoleErrors.forEach { appendLine("• $it") }
-                    }
-                }.trim()
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    shadowElevation = 6.dp,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "白屏/异常实时诊断",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row {
-                                TextButton(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("AI4S-Diag", diagReport))
-                                        statusTip = "诊断信息已复制"
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                ) {
-                                    Text("复制", fontSize = 12.sp)
-                                }
-                                TextButton(
-                                    onClick = { diagDismissed = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                ) {
-                                    Text("收起", fontSize = 12.sp)
-                                }
-                            }
-                        }
-                        SelectionContainer {
-                            Text(
-                                text = diagReport.ifBlank { "页面已加载但内容为空，正在采集详情…" },
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(currentPageUrl.ifBlank { targetUrl }))
-                                    )
-                                } catch (_: Exception) {
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                        ) {
-                            Text("改用系统浏览器打开 ↗", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
             }
 
             // Friendly status pill after CAS redirects back to WebVPN so user never stares at a blank SPA
@@ -648,7 +437,7 @@ private fun collectWebVpnCookie(upstreamUrl: String, currentPageUrl: String): St
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
+private fun configureWebView(webView: WebView) {
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
     webView.settings.apply {
@@ -656,9 +445,9 @@ private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
         domStorageEnabled = true
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(false)
-        // Login pages must match the real phone width so CAS media queries don't push .box off-screen.
-        useWideViewPort = isPlatformPage
-        loadWithOverviewMode = isPlatformPage
+        // Use real device width so both HFUT CAS and the responsive AI4S mobile layout render cleanly.
+        useWideViewPort = false
+        loadWithOverviewMode = false
         setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
@@ -666,19 +455,36 @@ private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
         // Strip "; wv" so WrdVPN & the AI4S SPA treat WebView as standard Chrome
-        val defaultUa = userAgentString.orEmpty().replace("; wv", "")
-        userAgentString = if (isPlatformPage) {
-            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        } else {
-            defaultUa
-        }
+        userAgentString = userAgentString.orEmpty().replace("; wv", "")
     }
 }
 
 /**
+ * Safety net if an OEM WebView still reports 0px height for #root / keep-alive containers.
+ */
+private fun buildPlatformHeightGuardJs(): String {
+    return """
+        (function() {
+          try {
+            var root = document.getElementById('root');
+            if (root && root.getBoundingClientRect().height < 50 && window.innerHeight > 100) {
+              var st = document.getElementById('hfut-ai4s-height-guard');
+              if (!st) {
+                st = document.createElement('style');
+                st.id = 'hfut-ai4s-height-guard';
+                (document.head || document.documentElement).appendChild(st);
+              }
+              var h = window.innerHeight + 'px';
+              st.textContent = 'html, body, #root, .runtime-keep-alive-layout-no, .runtime-keep-alive-layout-no > div { height: ' + h + ' !important; min-height: ' + h + ' !important; }';
+            }
+          } catch (e) {}
+        })();
+    """.trimIndent()
+}
+
+/**
  * HFUT CAS login uses `margin-left: 56%; width: 400px` with `html, body { overflow: hidden }`
- * and WrdVPN injects `<base target="_blank">`. When a mobile WebView briefly resolves a desktop
- * layout width, the entire login card gets pushed off-screen right, leaving a blank grey page.
+ * and WrdVPN injects `<base target="_blank">`. Center the login box cleanly on phones.
  */
 private fun buildCasMobileFixJs(): String {
     return """
@@ -708,110 +514,6 @@ private fun buildCasMobileFixJs(): String {
           } catch (e) {}
         })();
     """.trimIndent()
-}
-
-private data class DomDiagnosticSummary(
-    val text: String,
-    val isBlank: Boolean
-)
-
-private fun buildDomDiagnosticJs(): String {
-    return """
-        (function() {
-          try {
-            var u = location.href || '';
-            var t = document.title || '';
-            var b = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
-            var children = document.body ? document.body.children.length : -1;
-            var htmlLen = document.documentElement ? document.documentElement.innerHTML.length : -1;
-            var rootEl = document.querySelector('#app, #root, [data-v-app]') || document.body.firstElementChild;
-            var rootLen = rootEl ? (rootEl.innerHTML || '').length : -1;
-            var rootInfo = 'none';
-            if (rootEl) {
-              var rr = rootEl.getBoundingClientRect();
-              var rc = getComputedStyle(rootEl);
-              rootInfo = rootEl.tagName + (rootEl.id ? '#' + rootEl.id : '') +
-                ' ' + Math.round(rr.left) + ',' + Math.round(rr.top) + ' ' + Math.round(rr.width) + 'x' + Math.round(rr.height) +
-                ' op=' + rc.opacity + ' vis=' + rc.visibility + ' disp=' + rc.display + ' ov=' + rc.overflow + ' bg=' + rc.backgroundColor;
-            }
-            var cx = Math.floor(window.innerWidth / 2);
-            var cy = Math.floor(window.innerHeight / 2);
-            var hit = document.elementFromPoint(cx, cy);
-            var hitInfo = 'none';
-            if (hit) {
-              var hc = getComputedStyle(hit);
-              hitInfo = hit.tagName + (hit.id ? '#' + hit.id : '') +
-                (hit.className && typeof hit.className === 'string' ? '.' + hit.className.trim().split(/\s+/).slice(0,2).join('.') : '') +
-                ' bg=' + hc.backgroundColor + ' op=' + hc.opacity + ' z=' + hc.zIndex;
-            }
-            var h1 = document.querySelector('h1, h2, .el-card, main, [class*="model"]');
-            var h1Info = 'none';
-            if (h1) {
-              var hr = h1.getBoundingClientRect();
-              var h1c = getComputedStyle(h1);
-              h1Info = h1.tagName + ' ' + Math.round(hr.left) + ',' + Math.round(hr.top) + ' ' + Math.round(hr.width) + 'x' + Math.round(hr.height) + ' op=' + h1c.opacity + ' vis=' + h1c.visibility;
-            }
-            return JSON.stringify({
-              url: u,
-              title: t,
-              vp: window.innerWidth + 'x' + window.innerHeight + ' scroll=' + (document.body ? document.body.scrollWidth + 'x' + document.body.scrollHeight : ''),
-              textLen: b.length,
-              textHead: b.slice(0, 60),
-              children: children,
-              rootLen: rootLen,
-              rootInfo: rootInfo,
-              hitInfo: hitInfo,
-              h1Info: h1Info,
-              htmlLen: htmlLen
-            });
-          } catch (e) {
-            return JSON.stringify({ err: String(e) });
-          }
-        })();
-    """.trimIndent()
-}
-
-private fun formatDomDiagnostic(rawJsResult: String?): DomDiagnosticSummary {
-    if (rawJsResult.isNullOrBlank() || rawJsResult == "null") {
-        return DomDiagnosticSummary("DOM: 读取为空", isBlank = false)
-    }
-    return try {
-        val unquoted = if (rawJsResult.startsWith("\"")) {
-            JSONObject("{\"v\":$rawJsResult}").optString("v", rawJsResult)
-        } else {
-            rawJsResult
-        }
-        val obj = JSONObject(unquoted)
-        val err = if (obj.has("err") && !obj.isNull("err")) obj.optString("err", "") else ""
-        if (err.isNotBlank()) {
-            return DomDiagnosticSummary("DOM异常: $err", isBlank = true)
-        }
-        val fullUrl = obj.optString("url", "")
-        val shortUrl = fullUrl.substringAfter("webvpn.hfut.edu.cn").take(76).ifBlank { fullUrl.take(76) }
-        val title = obj.optString("title", "")
-        val vp = obj.optString("vp", "")
-        val textLen = obj.optInt("textLen", 0)
-        val textHead = obj.optString("textHead", "")
-        val rootLen = obj.optInt("rootLen", -1)
-        val rootInfo = obj.optString("rootInfo", "")
-        val hitInfo = obj.optString("hitInfo", "")
-        val h1Info = obj.optString("h1Info", "")
-        val text = buildString {
-            appendLine("URL: $shortUrl")
-            appendLine("标题: ${title.ifBlank { "(空)" }} | vp=$vp")
-            appendLine("textLen=$textLen | rootLen=$rootLen")
-            appendLine("root: $rootInfo")
-            appendLine("centerHit: $hitInfo")
-            append("firstNode: $h1Info")
-            if (textHead.isNotBlank()) {
-                appendLine()
-                append("text: $textHead")
-            }
-        }
-        DomDiagnosticSummary(text = text, isBlank = textLen < 5)
-    } catch (_: Exception) {
-        DomDiagnosticSummary("DOM原始: ${rawJsResult.take(140)}", isBlank = false)
-    }
 }
 
 private fun buildPrefillJs(username: String, password: String): String {
