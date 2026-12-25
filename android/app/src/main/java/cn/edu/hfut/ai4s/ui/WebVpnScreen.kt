@@ -2,6 +2,7 @@ package cn.edu.hfut.ai4s.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -233,6 +234,18 @@ fun WebVpnScreen(
                                     loadProgress = newProgress
                                     isLoading = newProgress < 100
                                 }
+
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                    if (!isLoginMode &&
+                                        consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                                    ) {
+                                        val msg = consoleMessage.message().orEmpty()
+                                        if (msg.isNotBlank() && !msg.contains("Unexpected token '<'")) {
+                                            statusTip = "页面异常：${msg.take(60)}"
+                                        }
+                                    }
+                                    return super.onConsoleMessage(consoleMessage)
+                                }
                             }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
@@ -249,6 +262,15 @@ fun WebVpnScreen(
                                     isLoading = true
                                     if (!url.isNullOrBlank()) {
                                         currentPageUrl = url
+                                        val lower = url.lowercase()
+                                        val isAuthPage = isAuthOrLoginUrl(lower)
+                                        view?.settings?.apply {
+                                            useWideViewPort = !isAuthPage && !isLoginMode
+                                            loadWithOverviewMode = !isAuthPage && !isLoginMode
+                                        }
+                                        if (!isLoginMode && isAuthPage) {
+                                            statusTip = "请先完成统一身份认证，成功后自动进入平台"
+                                        }
                                     }
                                 }
 
@@ -277,7 +299,11 @@ fun WebVpnScreen(
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
                                     val u = url.orEmpty().lowercase()
-                                    if (isLoginMode && u.contains("cas/login")) {
+                                    if (isCasLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = false
+                                            loadWithOverviewMode = false
+                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
                                     }
                                 }
@@ -289,14 +315,23 @@ fun WebVpnScreen(
                                         currentPageUrl = url
                                     }
                                     val u = url.orEmpty().lowercase()
-                                    if (isLoginMode && u.contains("cas/login")) {
+                                    if (isCasLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = false
+                                            loadWithOverviewMode = false
+                                        }
                                         view?.evaluateJavascript(buildCasMobileFixJs(), null)
+                                    } else if (!isLoginMode && u.contains("webvpn.hfut.edu.cn") && !isAuthOrLoginUrl(u)) {
+                                        view?.settings?.apply {
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = true
+                                        }
+                                        statusTip = "查看额度与复制你的 sk- 密钥"
                                     }
-                                    if (isLoginMode &&
-                                        savedUsername.isNotBlank() &&
+                                    if (savedUsername.isNotBlank() &&
                                         savedPassword.isNotBlank() &&
                                         u.contains("hfut.edu.cn") &&
-                                        (u.contains("cas.") || u.contains("login"))
+                                        isAuthOrLoginUrl(u)
                                     ) {
                                         view?.evaluateJavascript(
                                             buildPrefillJs(savedUsername, savedPassword),
@@ -362,11 +397,20 @@ fun WebVpnScreen(
     }
 }
 
+private fun isCasLoginUrl(lowerUrl: String): Boolean {
+    return lowerUrl.contains("cas/login") ||
+        (lowerUrl.contains("cas.hfut.edu.cn") && lowerUrl.contains("login"))
+}
+
+private fun isAuthOrLoginUrl(lowerUrl: String): Boolean {
+    return lowerUrl.contains("/login") ||
+        lowerUrl.contains("cas/login") ||
+        lowerUrl.contains("cas.hfut.edu.cn")
+}
+
 private fun isWebVpnLoggedInUrl(url: String): Boolean {
     val lower = url.lowercase()
-    return lower.contains("webvpn.hfut.edu.cn") &&
-        !lower.contains("/login") &&
-        !lower.contains("cas.hfut.edu.cn")
+    return lower.contains("webvpn.hfut.edu.cn") && !isAuthOrLoginUrl(lower)
 }
 
 private fun collectWebVpnCookie(upstreamUrl: String, currentPageUrl: String): String {
