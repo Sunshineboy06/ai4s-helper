@@ -291,8 +291,8 @@ object Ai4sClient {
                     val raw = body.string()
                     val choice = JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)
                     val msgObj = choice?.optJSONObject("message")
-                    val reasoning = msgObj?.optString("reasoning_content").orEmpty()
-                    val content = msgObj?.optString("content").orEmpty()
+                    val reasoning = optNonNullString(msgObj, "reasoning_content")
+                    val content = optNonNullString(msgObj, "content")
                     if (reasoning.isNotEmpty()) onReasoningDelta(reasoning)
                     if (content.isNotEmpty()) onContentDelta(content)
                     return@withContext
@@ -309,9 +309,9 @@ object Ai4sClient {
                             val delta = json.optJSONArray("choices")
                                 ?.optJSONObject(0)
                                 ?.optJSONObject("delta") ?: continue
-                            val reasoning = delta.optString("reasoning_content", "")
+                            val reasoning = optNonNullString(delta, "reasoning_content")
                             if (reasoning.isNotEmpty()) onReasoningDelta(reasoning)
-                            val content = delta.optString("content", "")
+                            val content = optNonNullString(delta, "content")
                             if (content.isNotEmpty()) onContentDelta(content)
                         } catch (_: Exception) {
                         }
@@ -323,5 +323,14 @@ object Ai4sClient {
                 onError("网络传输中断：${e.message}")
             }
         }
+    }
+
+    /**
+     * Android org.json.JSONObject.optString() returns literal "null" when a key's JSON value is null.
+     * DeepSeek streaming chunks routinely send {"content": null, "reasoning_content": "..."}.
+     */
+    private fun optNonNullString(obj: JSONObject?, key: String): String {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+        return obj.optString(key, "")
     }
 }

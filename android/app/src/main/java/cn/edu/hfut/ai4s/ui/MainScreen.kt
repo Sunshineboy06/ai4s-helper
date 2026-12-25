@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.ChatBubbleOutline
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Button
@@ -67,6 +67,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -246,10 +248,11 @@ private fun ChatTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel)
                             ) {
                                 Text(
                                     text = ui.selectedModel,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Icon(
                                     Icons.Default.ExpandMore,
@@ -404,23 +407,30 @@ private fun ChatTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel)
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(26.dp),
+            color = Color.White,
             shadowElevation = 2.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                TextField(
                     value = inputText,
                     onValueChange = { inputText = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("向 ${ui.selectedModel} 提问…", fontSize = 14.sp) },
+                    placeholder = { Text("向 ${ui.selectedModel} 提问…", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = 4,
-                    shape = RoundedCornerShape(18.dp)
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    )
                 )
                 Spacer(Modifier.width(6.dp))
                 if (ui.isGenerating) {
@@ -625,22 +635,24 @@ private fun ProxyTab(
         GlassSectionCard(title = "手机客户端接入地址") {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                color = Color(0xFFF3F6FB),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = baseUrl,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = BrandBlue,
-                        fontSize = 13.5.sp,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     FilledTonalButton(
@@ -649,7 +661,7 @@ private fun ProxyTab(
                             vm.showToast("已复制 $baseUrl")
                         },
                         shape = RoundedCornerShape(99.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
                         Text("复制", fontSize = 12.5.sp)
                     }
@@ -810,14 +822,21 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                     }
                 }
             } else {
-                TextButton(
-                    onClick = { showCasEditor = !showCasEditor },
-                    contentPadding = PaddingValues(0.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showCasEditor = !showCasEditor }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (showCasEditor) "收起账号密码自动预填设置 ▲"
                         else "记住学号和密码，下次重登自动填入（Keystore 加密）▼",
-                        fontSize = 12.5.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = BrandBlue,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
                 AnimatedVisibility(visible = showCasEditor) {
@@ -967,7 +986,7 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                 OutlinedTextField(
                     value = portInput,
                     onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("默认 8787（冲突自动顺延至 8792）") },
+                    label = { Text("代理端口") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
@@ -979,6 +998,12 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                     Text("保存")
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "默认 8787，端口被占用时自动顺延至 8788–8792。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Version & Update Card
@@ -1000,7 +1025,7 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                 info != null && info.hasUpdate ->
                     "发现新版本 v${info.latestVersion}${info.pubDate?.let { "（$it）" } ?: ""}" +
                         if (info.notes.isNotBlank()) "\n${info.notes}" else ""
-                info != null -> "当前已是最新版本 v${info.currentVersion}（与桌面端共用同一更新通道）"
+                info != null -> "当前已是最新版本 v${info.currentVersion}（手机端独立更新通道）"
                 ui.updateCheckError != null -> ui.updateCheckError!!
                 else -> "启动时自动静默检查更新，也可以随时点击下方手动检查。"
             }
@@ -1068,7 +1093,7 @@ private fun SetupTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel
                     ) {
                         Text("校友适配指南 & 下载", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                     }
                     OutlinedButton(
                         onClick = { openUrl(context, AppConstants.LEARNING_OS_HOME_URL) },
@@ -1150,11 +1175,11 @@ private fun GlassSectionCard(
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-        shadowElevation = 1.dp,
+        color = Color.White.copy(alpha = 0.90f),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.95f), RoundedCornerShape(22.dp))
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(
@@ -1162,7 +1187,14 @@ private fun GlassSectionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(text = title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = title,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                )
                 trailing?.invoke()
             }
             Spacer(Modifier.height(10.dp))
