@@ -122,15 +122,24 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          STORE_PASS="${ANDROID_KEYSTORE_PASSWORD:-hfutai4s2026}"
-          KEY_PASS="${ANDROID_KEY_PASSWORD:-$STORE_PASS}"
-          KEY_ALIAS="${ANDROID_KEY_ALIAS:-hfut_ai4s}"
+          set -euo pipefail
+          CLEAN_STORE_PASS="$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD:-}" | tr -d '\r\n')"
+          CLEAN_KEY_PASS="$(printf '%s' "${ANDROID_KEY_PASSWORD:-}" | tr -d '\r\n')"
+          CLEAN_ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS:-}" | tr -d '\r\n')"
 
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          STORE_PASS="${CLEAN_STORE_PASS:-hfutai4s2026}"
+          KEY_PASS="${CLEAN_KEY_PASS:-$STORE_PASS}"
+          KEY_ALIAS="${CLEAN_ALIAS:-hfut_ai4s}"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
             echo "Using persistent release keystore from GitHub Secrets."
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
-            if [ -z "$ANDROID_KEY_ALIAS" ]; then
-              DETECTED_ALIAS=$(keytool -list -keystore android/release.keystore -storepass "$STORE_PASS" | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > android/release.keystore
+            if ! KEYTOOL_OUT="$(keytool -list -keystore android/release.keystore -storepass "$STORE_PASS" 2>&1)"; then
+              echo "::error::Failed to unlock ANDROID_KEYSTORE_BASE64 with ANDROID_KEYSTORE_PASSWORD. Please check your GitHub Secrets."
+              exit 1
+            fi
+            if [ -z "$CLEAN_ALIAS" ]; then
+              DETECTED_ALIAS="$(printf '%s\n' "$KEYTOOL_OUT" | awk -F',' '/PrivateKeyEntry/ {print $1; exit}' | tr -d '\r\n')"
               if [ -n "$DETECTED_ALIAS" ]; then
                 KEY_ALIAS="$DETECTED_ALIAS"
               fi
@@ -146,6 +155,7 @@ jobs:
               -dname "CN=HFUT AI4S Community, O=HFUT, C=CN"
           fi
 
+          echo "ANDROID_KEYSTORE_PATH=$PWD/android/release.keystore" >> "$GITHUB_ENV"
           echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "合肥工业大学AI4S使用助手",
-  "version": "1.1.0",
+  "version": "1.2.2",
   "identifier": "cn.edu.hfut.ai4s-helper",
   "build": {
     "frontendDist": "../frontend"
