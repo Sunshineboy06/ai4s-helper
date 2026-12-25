@@ -15,20 +15,33 @@ async function invoke(cmd, args = {}) {
 }
 
 const el = {
-  // Sidebar status
+  // Sidebar
   proxyDot: document.getElementById("proxyDot"),
   sidebarStatusTitle: document.getElementById("sidebarStatusTitle"),
   proxyPillText: document.getElementById("proxyPillText"),
   navLogCount: document.getElementById("navLogCount"),
 
-  // Hero banner
+  // Update banner & utilities
+  checkUpdateBtn: document.getElementById("checkUpdateBtn"),
+  checkUpdateLabel: document.getElementById("checkUpdateLabel"),
+  updateBanner: document.getElementById("updateBanner"),
+  updateTitle: document.getElementById("updateTitle"),
+  updateNotes: document.getElementById("updateNotes"),
+  updateDownloadBtn: document.getElementById("updateDownloadBtn"),
+  dismissUpdateBtn: document.getElementById("dismissUpdateBtn"),
+  createShortcutBtn: document.getElementById("createShortcutBtn"),
+  createShortcutLabel: document.getElementById("createShortcutLabel"),
+  openSettingsBtn: document.getElementById("openSettingsBtn"),
+
+  // Hero
   heroStage: document.getElementById("heroStage"),
   heroChipText: document.getElementById("heroChipText"),
   heroTitle: document.getElementById("heroTitle"),
   heroSub: document.getElementById("heroSub"),
   proxyErrorBanner: document.getElementById("proxyErrorBanner"),
+  calmFootNote: document.getElementById("calmFootNote"),
 
-  // 3-Step Blocks
+  // Step 1
   step1Block: document.getElementById("step1Block"),
   step1Badge: document.getElementById("step1Badge"),
   step1Tag: document.getElementById("step1Tag"),
@@ -38,20 +51,21 @@ const el = {
   lastVerified: document.getElementById("lastVerified"),
   loginBtn: document.getElementById("loginBtn"),
   checkSessionBtn: document.getElementById("checkSessionBtn"),
+  rememberCasCheck: document.getElementById("rememberCasCheck"),
+  rememberCasLabel: document.getElementById("rememberCasLabel"),
   casSavedBar: document.getElementById("casSavedBar"),
   casUserPreview: document.getElementById("casUserPreview"),
   editCasBtn: document.getElementById("editCasBtn"),
   clearCasBtn: document.getElementById("clearCasBtn"),
   casFold: document.getElementById("casFold"),
   casFoldSummary: document.getElementById("casFoldSummary"),
-  calmFootNote: document.getElementById("calmFootNote"),
-  claudeGuideLead: document.getElementById("claudeGuideLead"),
   casForm: document.getElementById("casForm"),
   casUserInput: document.getElementById("casUserInput"),
   casPassInput: document.getElementById("casPassInput"),
   saveCasBtn: document.getElementById("saveCasBtn"),
   casFeedback: document.getElementById("casFeedback"),
 
+  // Step 2
   step2Block: document.getElementById("step2Block"),
   step2Badge: document.getElementById("step2Badge"),
   step2Tag: document.getElementById("step2Tag"),
@@ -73,6 +87,7 @@ const el = {
   testMsg: document.getElementById("testMsg"),
   modelChips: document.getElementById("modelChips"),
 
+  // Step 3
   step3Block: document.getElementById("step3Block"),
   step3Badge: document.getElementById("step3Badge"),
   step3Tag: document.getElementById("step3Tag"),
@@ -80,19 +95,42 @@ const el = {
   baseUrlValue: document.getElementById("baseUrlValue"),
   jumpGuidesBtn: document.getElementById("jumpGuidesBtn"),
   jumpLearningOsBtn: document.getElementById("jumpLearningOsBtn"),
-  quickOpenHfutGuideBtn: document.getElementById("quickOpenHfutGuideBtn"),
+  quickShortcutBtn: document.getElementById("quickShortcutBtn"),
 
-  // Client guides & alumni links
+  // Guides (Learning OS, Claude Code, Codex, DeepSeek Harness, WorkBuddy, More)
+  guideModelPills: document.getElementById("guideModelPills"),
+  modelSwitcherNote: document.getElementById("modelSwitcherNote"),
+  guideKeyPreview: document.getElementById("guideKeyPreview"),
+  guideKeyAutoHint: document.getElementById("guideKeyAutoHint"),
+  goSaveKeyBtn: document.getElementById("goSaveKeyBtn"),
+  guideCopyKeyBtn: document.getElementById("guideCopyKeyBtn"),
+  altModels: document.getElementById("altModels"),
   learningosUrl: document.getElementById("learningosUrl"),
   learningosModel: document.getElementById("learningosModel"),
-  cherryUrl: document.getElementById("cherryUrl"),
-  cherryModel: document.getElementById("cherryModel"),
-  chatboxUrl: document.getElementById("chatboxUrl"),
+  claudeGuideLead: document.getElementById("claudeGuideLead"),
+  claudeTermLabel: document.getElementById("claudeTermLabel"),
   claudeSnippet: document.getElementById("claudeSnippet"),
+  claudeSettingsSnippet: document.getElementById("claudeSettingsSnippet"),
+  codexConfigSnippet: document.getElementById("codexConfigSnippet"),
+  codexEnvLabel: document.getElementById("codexEnvLabel"),
+  codexEnvSnippet: document.getElementById("codexEnvSnippet"),
+  dshBaseUrl: document.getElementById("dshBaseUrl"),
+  dshModelId: document.getElementById("dshModelId"),
+  dshEnvLabel: document.getElementById("dshEnvLabel"),
+  dshEnvSnippet: document.getElementById("dshEnvSnippet"),
+  workbuddyUrl: document.getElementById("workbuddyUrl"),
+  workbuddyModel: document.getElementById("workbuddyModel"),
+  cherryUrl: document.getElementById("cherryUrl"),
   sdkSnippet: document.getElementById("sdkSnippet"),
   openHfutGuideFromTabBtn: document.getElementById("openHfutGuideFromTabBtn"),
+
+  // Learning OS & Ice Stage
   openHfutGuideBtn: document.getElementById("openHfutGuideBtn"),
   openLearningOsHomeBtn: document.getElementById("openLearningOsHomeBtn"),
+  iceCanvas: document.getElementById("iceCanvas"),
+  iceFallbackImg: document.getElementById("iceFallbackImg"),
+  iceGreetBtn: document.getElementById("iceGreetBtn"),
+  iceGreetingText: document.getElementById("iceGreetingText"),
 
   // Logs & Stats
   statPort: document.getElementById("statPort"),
@@ -102,17 +140,6 @@ const el = {
   clearLogsBtn: document.getElementById("clearLogsBtn"),
 
   // Settings dialog
-  openSettingsBtn: document.getElementById("openSettingsBtn"),
-  checkUpdateBtn: document.getElementById("checkUpdateBtn"),
-  checkUpdateLabel: document.getElementById("checkUpdateLabel"),
-  updateBanner: document.getElementById("updateBanner"),
-  updateTitle: document.getElementById("updateTitle"),
-  updateNotes: document.getElementById("updateNotes"),
-  updateDownloadBtn: document.getElementById("updateDownloadBtn"),
-  dismissUpdateBtn: document.getElementById("dismissUpdateBtn"),
-  createShortcutBtn: document.getElementById("createShortcutBtn"),
-  createShortcutLabel: document.getElementById("createShortcutLabel"),
-  quickShortcutBtn: document.getElementById("quickShortcutBtn"),
   settingsDialog: document.getElementById("settingsDialog"),
   settingsForm: document.getElementById("settingsForm"),
   closeSettingsBtn: document.getElementById("closeSettingsBtn"),
@@ -124,14 +151,159 @@ const el = {
   settingsFeedback: document.getElementById("settingsFeedback"),
   logoutBtn: document.getElementById("logoutBtn"),
   resetDefaultBtn: document.getElementById("resetDefaultBtn"),
+
+  // First-launch shortcut prompt
+  firstShortcutDialog: document.getElementById("firstShortcutDialog"),
+  firstShortcutFeedback: document.getElementById("firstShortcutFeedback"),
+  confirmFirstShortcutBtn: document.getElementById("confirmFirstShortcutBtn"),
+  skipFirstShortcutBtn: document.getElementById("skipFirstShortcutBtn"),
 };
+
+const PLATFORM_MODELS = [
+  "DeepSeek-V4.1-Flash",
+  "GLM-5.3",
+  "GLM-5.3-Flash",
+  "Qwen3.8-Flash",
+];
+const KEY_PLACEHOLDER = "粘贴你的sk密钥";
 
 let currentSnapshot = null;
 let editingApiKey = false;
 let pendingUpdateUrl = "";
+let selectedGuideModel = "";
+let availableGuideModels = [...PLATFORM_MODELS];
+let verifiedModelsSet = new Set();
+let firstShortcutModalShown = false;
 
-// ---- Reusable Accessible Tab Group Helper ----
-function bindTabGroup(tabSelector, panelSelector, onBeforeMatch = true) {
+// ---- Subtle Spotlight Hover (motion-2.md) ----
+if (window.matchMedia?.("(hover: hover) and (prefers-reduced-motion: no-preference)").matches) {
+  for (const card of document.querySelectorAll(".spotlight-card")) {
+    card.addEventListener("pointermove", (e) => {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--spot-x", `${e.clientX - rect.left}px`);
+      card.style.setProperty("--spot-y", `${e.clientY - rect.top}px`);
+    });
+  }
+}
+
+// ---- Ice Animated Sprite Player (ported cleanly from Learning OS IceSprite.svelte) ----
+const ICE_GREETINGS = [
+  "嗨，校友！我是 Ice，Learning OS 的个人学习管家。AI4S 接好后，我在那边等你一起看课件呀～",
+  "卡住时问一句，想通的还是你自己。高数、大物和外刊都可以带进来问我。",
+  "平时三五次认真听课留下的提问和错题，到了期末我帮你串成考前一晚清单。",
+  "你的 AI4S 密钥在助手里填一次就好，打开 Learning OS 我会自动认出并同步哦。"
+];
+
+function createIceSpritePlayer() {
+  const canvas = el.iceCanvas;
+  if (!canvas) return { triggerGreeting() {}, setVisible() {} };
+
+  const FRAME_W = 144;
+  const FRAME_H = 288;
+  const COLS = 12;
+  const COUNT = 72;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+
+  const cache = new Map();
+  let mode = "talk";
+  let frame = 0;
+  let timer = null;
+  let talkUntil = 0;
+  let visible = false;
+  let greetIdx = 0;
+
+  function loadSprite(name) {
+    if (cache.has(name)) return Promise.resolve(cache.get(name));
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        cache.set(name, img);
+        resolve(img);
+      };
+      img.onerror = reject;
+      img.src = `ice/${name}.webp`;
+    });
+  }
+
+  function stop() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function paint() {
+    stop();
+    if (!visible || document.hidden) return;
+    if (mode === "talk" && Date.now() > talkUntil && cache.has("idle")) {
+      mode = "idle";
+      frame = 0;
+    }
+    const img = cache.get(mode) || cache.get("talk") || cache.get("idle");
+    if (!img) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const f = reduced?.matches ? 28 : frame % COUNT;
+    const sx = (f % COLS) * FRAME_W;
+    const sy = Math.floor(f / COLS) * FRAME_H;
+    ctx.clearRect(0, 0, FRAME_W, FRAME_H);
+    ctx.drawImage(img, sx, sy, FRAME_W, FRAME_H, 0, 0, FRAME_W, FRAME_H);
+    if (!reduced?.matches) {
+      frame = (frame + 1) % COUNT;
+      timer = setTimeout(paint, mode === "idle" ? 210 : 62);
+    }
+  }
+
+  async function ensureLoaded() {
+    try {
+      await loadSprite("talk");
+      loadSprite("idle").catch(() => {});
+      if (el.iceFallbackImg) el.iceFallbackImg.hidden = true;
+      canvas.hidden = false;
+      paint();
+    } catch {
+      canvas.hidden = true;
+      if (el.iceFallbackImg) el.iceFallbackImg.hidden = false;
+    }
+  }
+
+  function triggerGreeting(cycleText = false) {
+    if (cycleText && el.iceGreetingText) {
+      greetIdx = (greetIdx + 1) % ICE_GREETINGS.length;
+      el.iceGreetingText.textContent = ICE_GREETINGS[greetIdx];
+    }
+    mode = "talk";
+    frame = 0;
+    talkUntil = Date.now() + 4200;
+    if (visible) paint();
+  }
+
+  function setVisible(on) {
+    visible = on;
+    if (on) {
+      mode = "talk";
+      talkUntil = Date.now() + 4500;
+      ensureLoaded();
+    } else {
+      stop();
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stop();
+    else if (visible) paint();
+  });
+
+  el.iceGreetBtn?.addEventListener("click", () => triggerGreeting(true));
+
+  return { triggerGreeting, setVisible };
+}
+
+const icePlayer = createIceSpritePlayer();
+
+// ---- Accessible Tab Group Helper ----
+function bindTabGroup(tabSelector, panelSelector, onSelect) {
   const tabs = Array.from(document.querySelectorAll(tabSelector));
   const panels = Array.from(document.querySelectorAll(panelSelector));
 
@@ -152,6 +324,7 @@ function bindTabGroup(tabSelector, panelSelector, onBeforeMatch = true) {
       }
     }
     if (shouldFocus) nextTab.focus();
+    onSelect?.(nextTab.id);
   }
 
   for (const tab of tabs) {
@@ -175,64 +348,175 @@ function bindTabGroup(tabSelector, panelSelector, onBeforeMatch = true) {
     });
   }
 
-  if (onBeforeMatch) {
-    for (const panel of panels) {
-      panel.addEventListener("beforematch", () => {
-        const owner = document.getElementById(panel.getAttribute("aria-labelledby"));
-        if (owner) select(owner);
-      });
-    }
+  for (const panel of panels) {
+    panel.addEventListener("beforematch", () => {
+      const owner = document.getElementById(panel.getAttribute("aria-labelledby"));
+      if (owner) select(owner);
+    });
   }
 
-  return { selectById: (id) => { const t = document.getElementById(id); if (t) select(t); } };
+  return {
+    selectById: (id) => {
+      const t = document.getElementById(id);
+      if (t) select(t);
+    },
+  };
 }
 
-const mainNav = bindTabGroup(".nav-list [role='tab']", ".main-canvas > [role='tabpanel']");
+const mainNav = bindTabGroup(".nav-list [role='tab']", ".main-canvas > [role='tabpanel']", (tabId) => {
+  icePlayer.setVisible(tabId === "nav-learningos");
+});
 bindTabGroup(".seg-tabs [role='tab']", "#view-guides [role='tabpanel']");
 
-// ---- Render Snapshot ----
+function renderGuideModelPills() {
+  if (!el.guideModelPills) return;
+  el.guideModelPills.textContent = "";
+  for (const modelId of availableGuideModels) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "model-pick";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(modelId === selectedGuideModel));
+    if (verifiedModelsSet.has(modelId)) {
+      const dot = document.createElement("span");
+      dot.className = "model-pick-dot";
+      dot.setAttribute("aria-hidden", "true");
+      btn.title = `${modelId}（当前密钥已验证放行）`;
+      btn.append(dot);
+    }
+    btn.append(document.createTextNode(modelId));
+    btn.addEventListener("click", () => {
+      selectedGuideModel = modelId;
+      renderGuideModelPills();
+      if (currentSnapshot) renderGuideSnippets(currentSnapshot);
+    });
+    el.guideModelPills.append(btn);
+  }
+  if (el.altModels) {
+    el.altModels.textContent = availableGuideModels.join(" / ");
+  }
+}
+
+function renderGuideSnippets(snap) {
+  const port = snap.port || 8787;
+  const origin = `http://127.0.0.1:${port}`;
+  const v1Url = `${origin}/v1`;
+  const activeModel = selectedGuideModel || snap.synced_default_model || PLATFORM_MODELS[0];
+  const displayKey = snap.has_api_key ? (snap.api_key_preview || "sk-••••") : KEY_PLACEHOLDER;
+
+  el.learningosUrl.textContent = v1Url;
+  el.learningosModel.textContent = activeModel;
+  el.dshBaseUrl.textContent = v1Url;
+  el.dshModelId.textContent = activeModel;
+  el.workbuddyUrl.textContent = v1Url;
+  el.workbuddyModel.textContent = activeModel;
+  el.cherryUrl.textContent = v1Url;
+
+  if (snap.has_api_key) {
+    el.guideKeyPreview.textContent = displayKey;
+    el.guideKeyAutoHint.hidden = false;
+    el.guideCopyKeyBtn.hidden = false;
+    el.goSaveKeyBtn.hidden = true;
+  } else {
+    el.guideKeyPreview.textContent = "尚未保存密钥，请先在「开始」第 2 步保存";
+    el.guideKeyAutoHint.hidden = true;
+    el.guideCopyKeyBtn.hidden = true;
+    el.goSaveKeyBtn.hidden = false;
+  }
+
+  for (const node of document.querySelectorAll(".key-mask-val")) {
+    node.textContent = snap.has_api_key ? displayKey : "尚未保存（先去「开始」第 2 步保存）";
+  }
+
+  el.claudeSnippet.textContent = IS_MAC
+    ? `export ANTHROPIC_BASE_URL="${origin}"
+export ANTHROPIC_AUTH_TOKEN="${displayKey}"
+export ANTHROPIC_MODEL="${activeModel}"
+claude`
+    : `$env:ANTHROPIC_BASE_URL="${origin}"
+$env:ANTHROPIC_AUTH_TOKEN="${displayKey}"
+$env:ANTHROPIC_MODEL="${activeModel}"
+claude`;
+
+  el.claudeSettingsSnippet.textContent = `{
+  "env": {
+    "ANTHROPIC_BASE_URL": "${origin}",
+    "ANTHROPIC_AUTH_TOKEN": "${displayKey}",
+    "ANTHROPIC_MODEL": "${activeModel}"
+  }
+}`;
+
+  el.codexConfigSnippet.textContent = `model = "${activeModel}"
+model_provider = "hfut_ai4s"
+
+[model_providers.hfut_ai4s]
+name = "HFUT AI4S"
+base_url = "${v1Url}"
+env_key = "HFUT_AI4S_API_KEY"
+wire_api = "responses"`;
+
+  el.codexEnvSnippet.textContent = IS_MAC
+    ? `export HFUT_AI4S_API_KEY="${displayKey}"
+codex`
+    : `$env:HFUT_AI4S_API_KEY="${displayKey}"
+codex`;
+
+  el.dshEnvSnippet.textContent = IS_MAC
+    ? `export OPENAI_BASE_URL="${v1Url}"
+export OPENAI_API_KEY="${displayKey}"`
+    : `$env:OPENAI_BASE_URL="${v1Url}"
+$env:OPENAI_API_KEY="${displayKey}"`;
+
+  el.sdkSnippet.textContent = `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${v1Url}",
+    api_key="${displayKey}",
+)
+resp = client.chat.completions.create(
+    model="${activeModel}",
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(resp.choices[0].message.content)`;
+}
+
+// ---- Render Status Snapshot ----
 function renderSnapshot(snap) {
   currentSnapshot = snap;
   const port = snap.port || 8787;
   const origin = `http://127.0.0.1:${port}`;
   const v1Url = `${origin}/v1`;
-  const defaultModel = snap.synced_default_model || "DeepSeek-V4.1-Flash";
 
-  // Dynamic URLs & Snippets
+  // Always show all 4 official HFUT AI4S models, merged with any extra models discovered from /v1/models
+  const synced = Array.isArray(snap.synced_models) ? snap.synced_models : [];
+  verifiedModelsSet = new Set(synced);
+  const merged = [...PLATFORM_MODELS];
+  for (const m of synced) {
+    if (m && !merged.includes(m)) merged.push(m);
+  }
+  availableGuideModels = merged;
+
+  if (el.modelSwitcherNote) {
+    el.modelSwitcherNote.textContent = synced.length
+      ? `展示学校全部 ${merged.length} 个模型（绿点为当前密钥已验证放行），点选即可切换全部配置`
+      : `展示学校全部 ${merged.length} 个模型，点选即可切换下方全部工具配置`;
+  }
+
+  if (!selectedGuideModel || !availableGuideModels.includes(selectedGuideModel)) {
+    selectedGuideModel = snap.synced_default_model || availableGuideModels[0];
+  }
+
+  // Dynamic URLs & Harness Snippets
   el.baseUrlValue.textContent = v1Url;
   el.syncEndpointValue.textContent = `127.0.0.1:${port}/local/sync`;
-  el.learningosUrl.textContent = v1Url;
-  el.learningosModel.textContent = defaultModel;
-  el.cherryUrl.textContent = v1Url;
-  el.cherryModel.textContent = defaultModel;
-  el.chatboxUrl.textContent = v1Url;
-  el.claudeSnippet.textContent = IS_MAC
-    ? `export ANTHROPIC_BASE_URL="${origin}"
-export ANTHROPIC_AUTH_TOKEN="粘贴你的sk密钥"
-export ANTHROPIC_MODEL="${defaultModel}"
-claude`
-    : `$env:ANTHROPIC_BASE_URL="${origin}"
-$env:ANTHROPIC_AUTH_TOKEN="粘贴你的sk密钥"
-$env:ANTHROPIC_MODEL="${defaultModel}"
-claude`;
-  el.sdkSnippet.textContent =
-`from openai import OpenAI
+  renderGuideModelPills();
+  renderGuideSnippets(snap);
 
-client = OpenAI(
-    base_url="${v1Url}",
-    api_key="粘贴你的sk密钥",
-)
-resp = client.chat.completions.create(
-    model="${defaultModel}",
-    messages=[{"role": "user", "content": "你好"}],
-)
-print(resp.choices[0].message.content)`;
-
-  // Proxy status & stats
+  // Sidebar & Stats
   el.proxyPillText.textContent = `127.0.0.1:${port}`;
   el.statPort.textContent = `127.0.0.1:${port}`;
   el.totalRequests.textContent = String(snap.total_requests ?? 0);
-  el.statSync.textContent = snap.has_api_key ? "已同步就绪" : "未保存密钥";
+  el.statSync.textContent = snap.has_api_key ? "已就绪" : "未保存";
 
   if (snap.logs?.length) {
     el.navLogCount.hidden = false;
@@ -252,47 +536,47 @@ print(resp.choices[0].message.content)`;
   const isLoggingIn = snap.session_state === "logging_in";
   const isExpired = snap.session_state === "expired";
 
-  // Hero stage & sidebar dot
+  // Hero & Sidebar Status
   el.heroStage.dataset.state = snap.session_state;
   el.heroChipText.textContent = snap.proxy_running
-    ? `本机服务运行中 · 127.0.0.1:${port}`
+    ? `本机就绪 · 127.0.0.1:${port}`
     : `端口 ${port} 未启动`;
 
   if (isConnected) {
     el.proxyDot.className = "status-dot is-ok";
-    el.sidebarStatusTitle.textContent = "WebVPN 已连接";
+    el.sidebarStatusTitle.textContent = "已连接";
     if (snap.has_api_key) {
-      el.heroTitle.textContent = "一切就绪，现在可以开始使用了";
-      el.heroSub.textContent = "校外通道畅通，密钥已保存在本机。打开 Learning OS 即可自动同步，或复制下方地址填进其他工具。";
+      el.heroTitle.textContent = "通道已就绪，打开工具就能用。";
+      el.heroSub.textContent = "校外连接畅通，密钥也收好了。现在去 Learning OS、Claude Code 或 Codex 直接发问就行。";
     } else {
-      el.heroTitle.textContent = "WebVPN 已连通，填入密钥就能用";
-      el.heroSub.textContent = "第 1 步已完成！接着在第 2 步粘贴学校 AI4S 平台的 sk- 密钥验证，即可自动同步给 Learning OS。";
+      el.heroTitle.textContent = "WebVPN 通了，填一次密钥就好。";
+      el.heroSub.textContent = "第 1 步已经接好，把学校平台的 sk- 密钥贴进第 2 步，之后就能长期省心复用。";
     }
   } else if (isLoggingIn) {
     el.proxyDot.className = "status-dot is-warn";
-    el.sidebarStatusTitle.textContent = "正在登录…";
-    el.heroTitle.textContent = "请在弹出窗口中完成合工大登录";
-    el.heroSub.textContent = "完成统一身份认证后，登录窗口会自动关闭并接管本机代理。";
+    el.sidebarStatusTitle.textContent = "等待登录…";
+    el.heroTitle.textContent = "在弹出的窗口里完成登录就好。";
+    el.heroSub.textContent = "合工大统一身份认证通过后，登录窗会自动收起并接管本机代理。";
   } else if (isExpired) {
     el.proxyDot.className = "status-dot is-err";
-    el.sidebarStatusTitle.textContent = "会话已过期";
-    el.heroTitle.textContent = "WebVPN 会话已过期，点一下即可续期";
-    el.heroSub.textContent = "重新完成一次统一身份认证即可恢复，已配置好的 Learning OS 和其他客户端无需修改。";
+    el.sidebarStatusTitle.textContent = "需重新登录";
+    el.heroTitle.textContent = "WebVPN 会话过期了，点一下续上。";
+    el.heroSub.textContent = "重新认证一次就能接着用，Learning OS 和其他工具里的配置都不用动。";
   } else {
     el.proxyDot.className = "status-dot";
     el.sidebarStatusTitle.textContent = "等待登录";
-    el.heroTitle.textContent = "三步连上学校 AI4S，校外也能免费用大模型";
-    el.heroSub.textContent = "免申请客户端 VPN、免手动抓包。按下面 1 → 2 → 3 顺序操作，约 30 秒即可接入 Learning OS 或其他 AI 工具。";
+    el.heroTitle.textContent = "把校内 AI4S，轻轻接到你手边。";
+    el.heroSub.textContent = "连一次 WebVPN，填一次密钥。之后不管在宿舍、家里还是咖啡馆，打开工具就能直接用。";
   }
 
-  // Step 1 state
+  // Step 1
   el.ticketPreview.textContent = snap.ticket_preview || "——";
   el.lastVerified.textContent = snap.last_verified_at || "——";
   if (isConnected) {
     el.step1Block.dataset.step = "done";
     el.step1Badge.textContent = "✓";
-    el.step1Tag.textContent = "已完成";
-    el.step1Desc.textContent = "合工大 WebVPN 校外通道已接通，后台每 8 分钟自动探活续期。";
+    el.step1Tag.textContent = "已连上";
+    el.step1Desc.textContent = "校外通道已接通，后台每 8 分钟自动探活续期。";
     el.sessionMeta.hidden = false;
     el.loginBtn.textContent = "重新登录";
     el.loginBtn.className = "pill pill-subtle";
@@ -300,41 +584,42 @@ print(resp.choices[0].message.content)`;
   } else if (isExpired) {
     el.step1Block.dataset.step = "error";
     el.step1Badge.textContent = "!";
-    el.step1Tag.textContent = "需重新登录";
-    el.step1Desc.textContent = "学校 WebVPN 会话已失效，请重新完成一次统一身份认证。";
+    el.step1Tag.textContent = "需续期";
+    el.step1Desc.textContent = "学校 WebVPN 会话已失效，重新认证一次就能恢复。";
     el.sessionMeta.hidden = false;
-    el.loginBtn.textContent = "一键重新登录";
+    el.loginBtn.textContent = "重新登录";
     el.loginBtn.className = "pill pill-primary";
     el.checkSessionBtn.hidden = false;
   } else {
     el.step1Block.dataset.step = "active";
     el.step1Badge.textContent = "1";
-    el.step1Tag.textContent = isLoggingIn ? "登录中…" : "当前步骤";
-    el.step1Desc.textContent = "点击右侧按钮，在弹出的学校统一身份认证窗口登录；认证通过后窗口会自动关闭。";
+    el.step1Tag.textContent = isLoggingIn ? "登录中…" : "先做这步";
+    el.step1Desc.textContent = "走学校官方统一身份认证，连上后窗口会自动收起，后台每 8 分钟安静续期。";
     el.sessionMeta.hidden = !snap.has_ticket;
-    el.loginBtn.textContent = isLoggingIn ? "切到登录窗口" : "登录 WebVPN";
+    el.loginBtn.textContent = isLoggingIn ? "切到登录窗" : "登录 WebVPN";
     el.loginBtn.className = "pill pill-primary";
     el.checkSessionBtn.hidden = true;
   }
 
-  // CAS saved credentials UI
+  // CAS automatic remember & saved strip
+  if (el.rememberCasCheck) {
+    el.rememberCasCheck.checked = snap.remember_cas !== false;
+  }
   if (snap.has_cas_credentials) {
     el.casSavedBar.hidden = false;
     el.casUserPreview.textContent = snap.cas_username_preview || "••••";
-    if (!el.casFold.open) {
-      el.casFold.hidden = true;
-    }
+    if (!el.casFold.open) el.casFold.hidden = true;
   } else {
     el.casSavedBar.hidden = true;
-    el.casFold.hidden = false;
+    if (!el.casFold.open) el.casFold.hidden = true;
   }
 
-  // Step 2 state (collapse input once saved — user only needs to enter sk- once)
+  // Step 2
   if (snap.has_api_key) {
     el.step2Block.dataset.step = "done";
     el.step2Badge.textContent = "✓";
-    el.step2Tag.textContent = "已保存 · 自动同步";
-    el.step2Desc.textContent = "你的 AI4S 密钥已加密存在本机，后续启动自动复用并同步给 Learning OS，无需重复输入。";
+    el.step2Tag.textContent = "已收好";
+    el.step2Desc.textContent = "密钥已加密保存在本机，后续启动自动复用并同步给 Learning OS。";
     el.syncedSummary.hidden = false;
     el.syncedKeyPreview.textContent = snap.api_key_preview || "sk-••••";
     el.keyEditor.hidden = !editingApiKey;
@@ -343,8 +628,8 @@ print(resp.choices[0].message.content)`;
     editingApiKey = false;
     el.step2Block.dataset.step = "active";
     el.step2Badge.textContent = "2";
-    el.step2Tag.textContent = "当前步骤";
-    el.step2Desc.textContent = "点右侧打开学校 AI4S 平台复制 sk- 密钥，填一次验证保存后即可长期复用。";
+    el.step2Tag.textContent = "下一步";
+    el.step2Desc.textContent = "去学校平台复制 sk- 密钥贴进来，验证一次就能长期省心。";
     el.syncedSummary.hidden = true;
     el.keyEditor.hidden = false;
     el.cancelChangeKeyBtn.hidden = true;
@@ -352,29 +637,29 @@ print(resp.choices[0].message.content)`;
     editingApiKey = false;
     el.step2Block.dataset.step = "pending";
     el.step2Badge.textContent = "2";
-    el.step2Tag.textContent = "第二步";
-    el.step2Desc.textContent = "点右侧打开学校 AI4S 平台复制 sk- 密钥，验证保存后后续自动复用并同步给 Learning OS。";
+    el.step2Tag.textContent = "只填一次";
+    el.step2Desc.textContent = "在学校平台复制 sk- 密钥贴进来，验证后加密存在本机，Learning OS 会自动认出它。";
     el.syncedSummary.hidden = true;
     el.keyEditor.hidden = false;
     el.cancelChangeKeyBtn.hidden = true;
   }
 
-  // Step 3 state
+  // Step 3
   if (isConnected && snap.total_requests > 0) {
     el.step3Block.dataset.step = "done";
     el.step3Badge.textContent = "✓";
-    el.step3Tag.textContent = "已成功转发";
-    el.step3Desc.textContent = `本地网关已正常转发 ${snap.total_requests} 次请求，你可以放心在客户端中持续使用。`;
+    el.step3Tag.textContent = "已连通";
+    el.step3Desc.textContent = `已安静转发 ${snap.total_requests} 次请求，放心在你的工具里继续用。`;
   } else if (isConnected && snap.has_api_key) {
     el.step3Block.dataset.step = "active";
     el.step3Badge.textContent = "3";
-    el.step3Tag.textContent = "去使用";
-    el.step3Desc.textContent = "打开 Learning OS 自动同步，或复制下方本机地址填进你常用的 AI 客户端。";
+    el.step3Tag.textContent = "可以开了";
+    el.step3Desc.textContent = "打开 Learning OS 自动同步，或把下方地址贴进 Claude Code / Codex / WorkBuddy。";
   } else {
     el.step3Block.dataset.step = "pending";
     el.step3Badge.textContent = "3";
-    el.step3Tag.textContent = "第三步";
-    el.step3Desc.textContent = "复制下方本机地址填进 Learning OS、Cherry Studio、Chatbox 或 Claude Code；最小化到托盘后持续生效。";
+    el.step3Tag.textContent = "开箱即用";
+    el.step3Desc.textContent = "兼容 Claude Code、Codex、DeepSeek Harness、WorkBuddy 与 Learning OS。";
   }
 
   renderLogs(snap.logs || []);
@@ -385,7 +670,7 @@ function renderLogs(logs) {
   if (!logs.length) {
     const empty = document.createElement("p");
     empty.className = "empty-log";
-    empty.textContent = "尚无请求。完成「开始使用」并在客户端发送一条消息后，这里会实时出现转发记录。";
+    empty.textContent = "还没有转发记录。在客户端发出一句话后，这里会出现每条请求的延迟和状态。";
     el.logList.append(empty);
     return;
   }
@@ -467,16 +752,84 @@ function reportCopy(button, ok) {
   );
 }
 
-async function performCopy(button, target) {
-  const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
-  if (!text) return;
+async function writeClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
-    reportCopy(button, true);
+    return true;
   } catch {
-    reportCopy(button, legacyCopy(text));
+    return legacyCopy(text);
   }
 }
+
+async function performCopy(button, target) {
+  let text = target.matches("input, textarea") ? target.value : target.innerText.trim();
+  if (!text) return;
+
+  // Auto-hydrate masked API key with the real saved key when copying code snippets
+  const masked = currentSnapshot?.api_key_preview;
+  if (currentSnapshot?.has_api_key && masked && text.includes(masked)) {
+    try {
+      const realKey = await invoke("get_saved_api_key");
+      if (realKey) {
+        text = text.split(masked).join(realKey);
+      }
+    } catch (_) {}
+  }
+
+  const ok = await writeClipboard(text);
+  reportCopy(button, ok);
+}
+
+// Direct "复制密钥" buttons across all client config cards
+document.addEventListener("click", async (event) => {
+  const btn = event.target.closest(".copy-key-btn");
+  if (!btn) return;
+  try {
+    const realKey = await invoke("get_saved_api_key");
+    if (!realKey) {
+      mainNav.selectById("nav-start");
+      el.testKeyInput?.focus();
+      return;
+    }
+    const ok = await writeClipboard(realKey);
+    reportCopy(btn, ok);
+  } catch {
+    reportCopy(btn, false);
+  }
+});
+
+el.goSaveKeyBtn?.addEventListener("click", () => {
+  mainNav.selectById("nav-start");
+  editingApiKey = true;
+  if (currentSnapshot) renderSnapshot(currentSnapshot);
+  el.testKeyInput?.focus();
+});
+
+// First-launch shortcut prompt modal handlers
+el.confirmFirstShortcutBtn?.addEventListener("click", async () => {
+  el.confirmFirstShortcutBtn.disabled = true;
+  el.confirmFirstShortcutBtn.textContent = "创建中…";
+  el.firstShortcutFeedback.textContent = "";
+  try {
+    await invoke("create_desktop_shortcut");
+    await invoke("mark_shortcut_prompted");
+    el.firstShortcutFeedback.textContent = "已在桌面创建快捷方式 ✓";
+    el.firstShortcutFeedback.className = "inline-feedback ok";
+    setTimeout(() => el.firstShortcutDialog?.close(), 700);
+  } catch (err) {
+    el.firstShortcutFeedback.textContent = String(err);
+    el.firstShortcutFeedback.className = "inline-feedback err";
+    el.confirmFirstShortcutBtn.disabled = false;
+    el.confirmFirstShortcutBtn.textContent = "重试创建";
+  }
+});
+
+el.skipFirstShortcutBtn?.addEventListener("click", async () => {
+  try {
+    await invoke("mark_shortcut_prompted");
+  } catch (_) {}
+  el.firstShortcutDialog?.close();
+});
 
 if ("CommandEvent" in window) {
   document.addEventListener(
@@ -507,27 +860,11 @@ async function openExternal(url) {
   }
 }
 
-el.loginBtn.addEventListener("click", async () => {
-  try {
-    await invoke("open_login_window");
-  } catch (err) {
-    alert(String(err));
-  }
-});
-
-el.openPlatformBtn.addEventListener("click", async () => {
-  try {
-    await invoke("open_platform_window");
-  } catch (err) {
-    alert(String(err));
-  }
-});
-
 function showUpdateBanner(info) {
   if (!info || !info.has_update) return;
   pendingUpdateUrl = info.download_url || info.release_page || LEARNING_OS_HFUT_URL;
-  el.updateTitle.textContent = `发现新版本 v${info.latest_version}（当前 v${info.current_version} · ${info.platform_label}）`;
-  el.updateNotes.textContent = info.notes || "点击右侧按钮前往下载最新安装包。";
+  el.updateTitle.textContent = `有新版本 v${info.latest_version}（当前 v${info.current_version}）`;
+  el.updateNotes.textContent = info.notes || "点右侧即可下载最新安装包。";
   el.updateBanner.hidden = false;
 }
 
@@ -547,20 +884,20 @@ el.checkUpdateBtn.addEventListener("click", async () => {
     const info = await invoke("check_update");
     if (info.has_update) {
       showUpdateBanner(info);
-      el.checkUpdateLabel.textContent = `发现 v${info.latest_version}`;
+      el.checkUpdateLabel.textContent = `有 v${info.latest_version}`;
     } else {
       el.checkUpdateLabel.textContent = `已是最新 v${info.current_version}`;
     }
     setTimeout(() => {
       el.checkUpdateLabel.textContent = oldText;
       el.checkUpdateBtn.disabled = false;
-    }, 2600);
+    }, 2400);
   } catch {
-    el.checkUpdateLabel.textContent = "暂未发布新版";
+    el.checkUpdateLabel.textContent = "暂未发现新版";
     setTimeout(() => {
       el.checkUpdateLabel.textContent = oldText;
       el.checkUpdateBtn.disabled = false;
-    }, 2400);
+    }, 2200);
   }
 });
 
@@ -570,11 +907,11 @@ async function handleCreateShortcut(triggerBtn, labelEl) {
   labelEl.textContent = "创建中…";
   try {
     await invoke("create_desktop_shortcut");
-    labelEl.textContent = "已创建到桌面 ✓";
+    labelEl.textContent = "已放到桌面 ✓";
     setTimeout(() => {
       labelEl.textContent = oldText;
       triggerBtn.disabled = false;
-    }, 2400);
+    }, 2200);
   } catch (err) {
     alert(String(err));
     labelEl.textContent = oldText;
@@ -589,9 +926,24 @@ el.quickShortcutBtn.addEventListener("click", () =>
   handleCreateShortcut(el.quickShortcutBtn, el.quickShortcutBtn)
 );
 
+el.loginBtn.addEventListener("click", async () => {
+  try {
+    await invoke("open_login_window");
+  } catch (err) {
+    alert(String(err));
+  }
+});
+
+el.openPlatformBtn.addEventListener("click", async () => {
+  try {
+    await invoke("open_platform_window");
+  } catch (err) {
+    alert(String(err));
+  }
+});
+
 el.jumpGuidesBtn.addEventListener("click", () => mainNav.selectById("nav-guides"));
 el.jumpLearningOsBtn.addEventListener("click", () => mainNav.selectById("nav-learningos"));
-el.quickOpenHfutGuideBtn.addEventListener("click", () => openExternal(LEARNING_OS_HFUT_URL));
 el.openHfutGuideFromTabBtn.addEventListener("click", () => openExternal(LEARNING_OS_HFUT_URL));
 el.openHfutGuideBtn.addEventListener("click", () => openExternal(LEARNING_OS_HFUT_URL));
 el.openLearningOsHomeBtn.addEventListener("click", () => openExternal(LEARNING_OS_HOME_URL));
@@ -614,8 +966,8 @@ function renderTestResult(res) {
   el.testResult.hidden = false;
   el.testResult.className = `test-feedback ${res.ok ? "ok" : "err"}`;
   el.testMsg.textContent = res.ok
-    ? `${res.message}（延迟 ${res.latency_ms} ms，共 ${res.models.length} 个模型，点击可复制）`
-    : `验证失败（HTTP ${res.status}，${res.latency_ms} ms）：${res.message}`;
+    ? `${res.message}（${res.latency_ms} ms，共 ${res.models.length} 个模型，点名称可复制）`
+    : `验证未通过（HTTP ${res.status}，${res.latency_ms} ms）：${res.message}`;
   el.modelChips.textContent = "";
 
   for (const modelId of res.models || []) {
@@ -637,6 +989,14 @@ function renderTestResult(res) {
     el.modelChips.append(chip);
   }
 }
+
+el.rememberCasCheck?.addEventListener("change", async () => {
+  try {
+    renderSnapshot(await invoke("set_remember_cas", { enabled: el.rememberCasCheck.checked }));
+  } catch (err) {
+    alert(String(err));
+  }
+});
 
 el.casForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -694,11 +1054,10 @@ el.retestSavedKeyBtn.addEventListener("click", async () => {
   el.retestSavedKeyBtn.textContent = "测试中…";
   el.testResult.hidden = false;
   el.testResult.className = "test-feedback";
-  el.testMsg.textContent = "正在使用已保存的密钥测试连通性…";
+  el.testMsg.textContent = "正在用已存密钥测一下连通性…";
   el.modelChips.textContent = "";
   try {
-    const res = await invoke("test_saved_api_key");
-    renderTestResult(res);
+    renderTestResult(await invoke("test_saved_api_key"));
   } catch (err) {
     el.testResult.className = "test-feedback err";
     el.testMsg.textContent = String(err);
@@ -719,7 +1078,7 @@ el.testForm.addEventListener("submit", async (event) => {
   el.testSubmitBtn.textContent = "验证中…";
   el.testResult.hidden = false;
   el.testResult.className = "test-feedback";
-  el.testMsg.textContent = "正在通过本机代理验证密钥并拉取可用模型…";
+  el.testMsg.textContent = "正在通过本机代理验证密钥…";
   el.modelChips.textContent = "";
 
   try {
@@ -784,11 +1143,11 @@ el.settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const port = Number(el.portInput.value);
   const upstreamUrl = el.upstreamInput.value.trim();
-  el.settingsFeedback.textContent = "正在保存并应用…";
+  el.settingsFeedback.textContent = "正在保存…";
   el.settingsFeedback.className = "inline-feedback";
   try {
     renderSnapshot(await invoke("update_settings", { input: { port, upstream_url: upstreamUrl } }));
-    el.settingsFeedback.textContent = "设置已保存并生效。";
+    el.settingsFeedback.textContent = "已保存并生效。";
     el.settingsFeedback.className = "inline-feedback ok";
     setTimeout(() => el.settingsDialog.close(), 450);
   } catch (err) {
@@ -808,7 +1167,7 @@ el.applyCookieBtn.addEventListener("click", async () => {
   el.manualCookieFeedback.className = "inline-feedback";
   try {
     renderSnapshot(await invoke("set_manual_cookie", { ticket }));
-    el.manualCookieFeedback.textContent = "校验通过！会话已连接。";
+    el.manualCookieFeedback.textContent = "校验通过，已连接。";
     el.manualCookieFeedback.className = "inline-feedback ok";
     el.manualCookieInput.value = "";
   } catch (err) {
@@ -832,18 +1191,25 @@ el.logoutBtn.addEventListener("click", async () => {
 
 async function bootstrap() {
   if (IS_MAC) {
-    if (el.casFoldSummary) {
-      el.casFoldSummary.textContent = "记住学号和密码，下次重登自动填入（macOS 钥匙串加密存本机，不上传）";
+    if (el.rememberCasLabel) {
+      el.rememberCasLabel.textContent = "登录成功后自动用 macOS 钥匙串记住学号与密码，下次自动填入";
     }
     if (el.calmFootNote) {
-      el.calmFootNote.textContent = "关闭窗口后会隐藏到顶部菜单栏并在后台持续服务；点击 Dock 或顶部菜单栏图标可重新打开，菜单栏里可完全退出。";
+      el.calmFootNote.textContent = "关闭窗口后会收进顶部菜单栏继续在后台工作；点 Dock 或菜单栏图标可再打开。";
     }
-    if (el.claudeGuideLead) {
-      el.claudeGuideLead.innerHTML = '合工大 AI4S 平台原生支持 <code>/v1/messages</code>，在终端（zsh / bash）中设置以下环境变量后直接运行 <code>claude</code>：';
+    if (el.claudeTermLabel) {
+      el.claudeTermLabel.textContent = "方式 A · 终端临时启动（zsh / bash）";
     }
   }
   try {
-    renderSnapshot(await invoke("get_status"));
+    const snap = await invoke("get_status");
+    renderSnapshot(snap);
+    if (!snap.shortcut_prompted && !firstShortcutModalShown && el.firstShortcutDialog) {
+      firstShortcutModalShown = true;
+      setTimeout(() => {
+        if (!el.firstShortcutDialog.open) el.firstShortcutDialog.showModal();
+      }, 650);
+    }
     if (tauriEvent?.listen) {
       await tauriEvent.listen("proxy-status-updated", (event) => {
         if (event.payload) renderSnapshot(event.payload);

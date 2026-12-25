@@ -87,10 +87,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             checkForUpdates(silent = true)
         }
 
-        // Background keepalive every 8 minutes while app is alive
+        // Background keepalive every 3 minutes while app is alive (ignore transient offline glitches)
         viewModelScope.launch {
             while (isActive) {
-                delay(8 * 60 * 1000L)
+                delay(3 * 60 * 1000L)
                 if (ProxyRuntime.state.value.sessionState == SessionState.CONNECTED &&
                     ProxyRuntime.cookieHeader.isNotBlank()
                 ) {
@@ -101,8 +101,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ProxyRuntime.cookieHeader = it
                         }
                         ProxyRuntime.updateSession(SessionState.CONNECTED, verifiedNow = true)
-                    } else {
-                        ProxyRuntime.updateSession(SessionState.EXPIRED)
+                    } else if (probe.error == null) {
+                        delay(1500)
+                        val recheck = Ai4sClient.probeSession(store.upstreamUrl, ProxyRuntime.cookieHeader)
+                        if (!recheck.alive && recheck.error == null) {
+                            ProxyRuntime.updateSession(SessionState.EXPIRED)
+                        }
                     }
                 }
             }
@@ -119,7 +123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferredPort = store.preferredPort,
                 hasApiKey = key.isNotEmpty(),
                 apiKeyPreview = if (key.isNotEmpty()) store.maskSecret(key) else "",
-                models = store.models,
+                models = Ai4sClient.mergeAllPlatformModels(store.models),
                 selectedModel = store.selectedModel,
                 hasCasCredentials = casU.isNotEmpty() && casP.isNotEmpty(),
                 casUsernamePreview = if (casU.isNotEmpty()) store.maskUsername(casU) else "",

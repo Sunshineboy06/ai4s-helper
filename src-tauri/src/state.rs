@@ -53,10 +53,18 @@ pub struct AppConfig {
     pub synced_default_model: Option<String>,
     #[serde(default)]
     pub synced_updated_at: Option<String>,
+    #[serde(default = "default_true")]
+    pub remember_cas: bool,
     #[serde(default)]
     pub cas_username: Option<String>,
     #[serde(default)]
     pub cas_password: Option<String>,
+    #[serde(default)]
+    pub shortcut_prompted: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -68,8 +76,10 @@ impl Default for AppConfig {
             synced_models: Vec::new(),
             synced_default_model: None,
             synced_updated_at: None,
+            remember_cas: true,
             cas_username: None,
             cas_password: None,
+            shortcut_prompted: false,
         }
     }
 }
@@ -83,6 +93,7 @@ pub struct StatusSnapshot {
     pub upstream_url: String,
     pub has_ticket: bool,
     pub ticket_preview: Option<String>,
+    pub remember_cas: bool,
     pub has_cas_credentials: bool,
     pub cas_username_preview: Option<String>,
     pub has_api_key: bool,
@@ -90,6 +101,7 @@ pub struct StatusSnapshot {
     pub synced_models: Vec<String>,
     pub synced_default_model: String,
     pub synced_updated_at: Option<String>,
+    pub shortcut_prompted: bool,
     pub last_verified_at: Option<String>,
     pub total_requests: u64,
     pub logs: Vec<RequestLog>,
@@ -109,6 +121,8 @@ pub struct InnerState {
     pub proxy_shutdown: Option<oneshot::Sender<()>>,
     pub config_path: PathBuf,
     pub runtime_path: PathBuf,
+    pub login_capture_nonce: Option<String>,
+    pub pending_cas_credentials: Option<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -127,9 +141,13 @@ impl SharedState {
         let initial_port = config.port;
 
         let http_client = reqwest::Client::builder()
+            .http1_only()
+            .tcp_nodelay(true)
+            .tcp_keepalive(std::time::Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .pool_idle_timeout(std::time::Duration::from_secs(20))
+            .pool_max_idle_per_host(4)
             .build()
             .expect("failed to build reqwest client");
 
@@ -147,6 +165,8 @@ impl SharedState {
             proxy_shutdown: None,
             config_path,
             runtime_path,
+            login_capture_nonce: None,
+            pending_cas_credentials: None,
         };
 
         Self {
@@ -241,6 +261,7 @@ impl SharedState {
             upstream_url: guard.config.upstream_url.clone(),
             has_ticket: ticket.is_some(),
             ticket_preview,
+            remember_cas: guard.config.remember_cas,
             has_cas_credentials,
             cas_username_preview: cas_user.map(mask_username),
             has_api_key: api_key.is_some(),
@@ -248,10 +269,82 @@ impl SharedState {
             synced_models: guard.config.synced_models.clone(),
             synced_default_model: default_model,
             synced_updated_at: guard.config.synced_updated_at.clone(),
+            shortcut_prompted: guard.config.shortcut_prompted,
             last_verified_at: guard.last_verified_at.clone(),
             total_requests: guard.total_requests,
             logs: guard.logs.iter().cloned().collect(),
         }
+    }
+
+    pub async fn set_remember_cas(&self, enabled: bool) -> Result<(), String> {
+        {
+            let mut guard = self.inner.write().await;
+            guard.config.remember_cas = enabled;
+            if !enabled {
+                guard.config.cas_username = None;
+                guard.config.cas_password = None;
+                guard.pending_cas_credentials = None;
+            }
+        }
+        if !enabled {
+            delete_secret("cas_username");
+            delete_secret("cas_password");
+        }
+        self.save_config().await
+    }
+
+    pub async fn begin_login_capture_session(&self) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let nonce = format!("{:x}-{:x}", std::process::id(), nanos);
+        let mut guard = self.inner.write().await;
+        guard.login_capture_nonce = Some(nonce.clone());
+        guard.pending_cas_credentials = None;
+        nonce
+    }
+
+    pub async fn stage_cas_credentials_if_nonce_matches(
+        &self,
+        nonce: &str,
+        username: String,
+        password: String,
+    ) -> bool {
+        let mut guard = self.inner.write().await;
+        if !guard.config.remember_cas {
+            return false;
+        }
+        if guard.login_capture_nonce.as_deref() != Some(nonce) {
+            return false;
+        }
+        let user = username.trim().to_string();
+        if user.is_empty() || password.is_empty() {
+            return false;
+        }
+        guard.pending_cas_credentials = Some((user, password));
+        true
+    }
+
+    pub async fn commit_pending_cas_credentials(&self) {
+        let pending = {
+            let mut guard = self.inner.write().await;
+            guard.login_capture_nonce = None;
+            if !guard.config.remember_cas {
+                guard.pending_cas_credentials = None;
+                return;
+            }
+            guard.pending_cas_credentials.take()
+        };
+        if let Some((user, pass)) = pending {
+            let _ = self.set_cas_credentials(user, pass).await;
+        }
+    }
+
+    pub async fn abort_login_capture_session(&self) {
+        let mut guard = self.inner.write().await;
+        guard.login_capture_nonce = None;
+        guard.pending_cas_credentials = None;
     }
 
     pub async fn set_cas_credentials(
@@ -286,6 +379,24 @@ impl SharedState {
             return None;
         }
         Some((user, pass))
+    }
+
+    pub async fn mark_shortcut_prompted(&self) -> Result<(), String> {
+        {
+            let mut guard = self.inner.write().await;
+            guard.config.shortcut_prompted = true;
+        }
+        self.save_config().await
+    }
+
+    pub async fn get_saved_api_key(&self) -> Option<String> {
+        self.inner
+            .read()
+            .await
+            .config
+            .synced_api_key
+            .clone()
+            .filter(|k| !k.trim().is_empty())
     }
 
     pub async fn set_synced_credentials(

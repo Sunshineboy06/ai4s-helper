@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -32,6 +33,8 @@ data class ModelsTestResult(
 
 object Ai4sClient {
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .retryOnConnectionFailure(true)
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -70,7 +73,18 @@ object Ai4sClient {
 
     fun isExpiredResponse(statusCode: Int, contentType: String?): Boolean {
         val lower = contentType?.lowercase().orEmpty()
-        return statusCode in listOf(301, 302, 303, 307, 308) || lower.contains("text/html")
+        return statusCode in listOf(301, 302, 303, 307, 308) ||
+            (statusCode < 500 && lower.contains("text/html"))
+    }
+
+    fun mergeAllPlatformModels(discovered: List<String>): List<String> {
+        val merged = LinkedHashSet<String>()
+        merged.addAll(AppConstants.FALLBACK_MODELS)
+        discovered.forEach { m ->
+            val clean = m.trim()
+            if (clean.isNotEmpty()) merged.add(clean)
+        }
+        return merged.toList()
     }
 
     suspend fun probeSession(upstreamUrl: String, cookieHeader: String): ProbeResult =
@@ -146,7 +160,7 @@ object Ai4sClient {
                         ok = true,
                         status = 200,
                         latencyMs = latency,
-                        models = models.ifEmpty { AppConstants.FALLBACK_MODELS },
+                        models = mergeAllPlatformModels(models),
                         message = "验证通过！密钥已加密保存在本机，后续无需重复填写。"
                     )
                 } else {

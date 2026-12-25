@@ -122,26 +122,36 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          STORE_PASS="${ANDROID_KEYSTORE_PASSWORD:-hfutai4s2026}"
+          KEY_PASS="${ANDROID_KEY_PASSWORD:-$STORE_PASS}"
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-hfut_ai4s}"
+
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "Using persistent release keystore from GitHub Secrets (supports seamless in-place upgrades)."
+            echo "Using persistent release keystore from GitHub Secrets."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+            if [ -z "$ANDROID_KEY_ALIAS" ]; then
+              DETECTED_ALIAS=$(keytool -list -keystore android/release.keystore -storepass "$STORE_PASS" | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')
+              if [ -n "$DETECTED_ALIAS" ]; then
+                KEY_ALIAS="$DETECTED_ALIAS"
+              fi
+            fi
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral keystore for this build. Configure it in repo Secrets to allow in-place APK upgrades."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral keystore for this build."
             keytool -genkeypair -v \
               -keystore android/release.keystore \
-              -storepass "${ANDROID_KEYSTORE_PASSWORD:-hfutai4s2026}" \
-              -keypass "${ANDROID_KEY_PASSWORD:-hfutai4s2026}" \
-              -alias "${ANDROID_KEY_ALIAS:-hfut_ai4s}" \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$KEY_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=HFUT AI4S Community, O=HFUT, C=CN"
           fi
 
+          echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+
       - name: Build Android Release APK
         working-directory: android
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Collect APK artifact

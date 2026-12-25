@@ -22,13 +22,13 @@ android {
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
                 ?: rootProject.file("release.keystore").takeIf { it.exists() }?.absolutePath
             if (ksPath != null) {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "hfutai4s2026"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "hfut_ai4s"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "hfutai4s2026"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "hfutai4s2026"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "hfut_ai4s"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "hfutai4s2026"
             }
         }
     }

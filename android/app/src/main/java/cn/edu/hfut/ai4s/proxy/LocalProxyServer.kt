@@ -15,8 +15,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -191,6 +193,13 @@ class LocalProxyServer {
                         return
                     }
 
+                    if (status >= 500 && ctype.lowercase().contains("text/html")) {
+                        val ms = System.currentTimeMillis() - started
+                        ProxyRuntime.pushLog(method, pathOnly, status, ms, "上游网关繁忙")
+                        writeErrorJson(output, status, "Bad Gateway", "upstream_gateway_busy", "学校 WebVPN 或模型网关临时繁忙（HTTP $status），请稍后重试。")
+                        return
+                    }
+
                     ProxyRuntime.updateSession(SessionState.CONNECTED, verifiedNow = true)
                     val isSse = ctype.lowercase().contains("text/event-stream")
                     val ms = System.currentTimeMillis() - started
@@ -221,15 +230,15 @@ class LocalProxyServer {
 
                     val bodyStream = resp.body?.byteStream()
                     if (bodyStream != null) {
-                        val buf = ByteArray(4096)
-                        while (true) {
-                            val n = bodyStream.read(buf)
-                            if (n <= 0) break
-                            val hexLen = "${Integer.toHexString(n)}\r\n".toByteArray(Charsets.US_ASCII)
-                            output.write(hexLen)
-                            output.write(buf, 0, n)
-                            output.write("\r\n".toByteArray(Charsets.US_ASCII))
-                            output.flush()
+                        if (isSse) {
+                            streamSanitizedSse(bodyStream, output)
+                        } else {
+                            val buf = ByteArray(4096)
+                            while (true) {
+                                val n = bodyStream.read(buf)
+                                if (n <= 0) break
+                                writeChunk(output, buf, n)
+                            }
                         }
                     }
                     output.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
@@ -239,6 +248,138 @@ class LocalProxyServer {
                 val ms = System.currentTimeMillis() - started
                 ProxyRuntime.pushLog(method, pathOnly, 502, ms, "连接 WebVPN 失败")
                 writeErrorJson(output, 502, "Bad Gateway", "upstream_error", "连接学校 WebVPN 失败：${e.message}")
+            }
+        }
+    }
+
+    private fun writeChunk(output: OutputStream, bytes: ByteArray, length: Int = bytes.size) {
+        if (length <= 0) return
+        val hexLen = "${Integer.toHexString(length)}\r\n".toByteArray(Charsets.US_ASCII)
+        output.write(hexLen)
+        output.write(bytes, 0, length)
+        output.write("\r\n".toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    /**
+     * Shields strict SSE clients from WrdVPN truncating the final SSE JSON frame or dropping [DONE].
+     */
+    private fun streamSanitizedSse(bodyStream: InputStream, output: OutputStream) {
+        var isAnthropic = false
+        var sawOpenAiChunk = false
+        var sawFinishReason = false
+        var sawDoneMarker = false
+        var sawAnthropicStop = false
+        var lastId = "chatcmpl-hfut-ai4s"
+        var lastModel = AppConstants.DEFAULT_MODEL
+        var lastCreated = System.currentTimeMillis() / 1000L
+
+        var pendingEvent: String? = null
+        val dataLines = mutableListOf<String>()
+
+        fun flushEvent() {
+            if (dataLines.isEmpty()) {
+                pendingEvent = null
+                return
+            }
+            val payload = dataLines.joinToString("\n").trim()
+            dataLines.clear()
+            val ev = pendingEvent
+            pendingEvent = null
+
+            if (payload == "[DONE]") {
+                sawDoneMarker = true
+                writeChunk(output, "data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            val parsed = try {
+                JSONObject(payload)
+            } catch (_: Exception) {
+                // Drop truncated/malformed SSE JSON frame
+                return
+            }
+
+            if (parsed.optString("object") == "chat.completion.chunk" || parsed.has("choices")) {
+                sawOpenAiChunk = true
+                parsed.optString("id").takeIf { it.isNotBlank() }?.let { lastId = it }
+                parsed.optString("model").takeIf { it.isNotBlank() }?.let { lastModel = it }
+                if (parsed.has("created")) lastCreated = parsed.optLong("created", lastCreated)
+                val choices = parsed.optJSONArray("choices")
+                if (choices != null) {
+                    for (i in 0 until choices.length()) {
+                        val fr = choices.optJSONObject(i)?.opt("finish_reason")
+                        if (fr != null && fr != JSONObject.NULL) sawFinishReason = true
+                    }
+                }
+            }
+            if (parsed.optString("type") == "message_stop") {
+                isAnthropic = true
+                sawAnthropicStop = true
+            }
+
+            val frame = buildString {
+                if (!ev.isNullOrBlank()) append("event: ").append(ev).append('\n')
+                append("data: ").append(payload).append("\n\n")
+            }
+            writeChunk(output, frame.toByteArray(Charsets.UTF_8))
+        }
+
+        try {
+            BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    when {
+                        line.isEmpty() -> flushEvent()
+                        line.startsWith("event:") -> {
+                            val name = line.removePrefix("event:").trim()
+                            pendingEvent = name
+                            if (name in setOf(
+                                    "message_start", "content_block_start", "content_block_delta",
+                                    "content_block_stop", "message_delta", "message_stop"
+                                )
+                            ) {
+                                isAnthropic = true
+                            }
+                            if (name == "message_stop") sawAnthropicStop = true
+                        }
+                        line.startsWith("data:") -> {
+                            dataLines.add(line.removePrefix("data:").trimStart())
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Gracefully finalize below if upstream drops abruptly after valid content
+        }
+
+        flushEvent()
+
+        if (isAnthropic && !sawAnthropicStop) {
+            val stopFrame = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            writeChunk(output, stopFrame.toByteArray(Charsets.UTF_8))
+        } else if (sawOpenAiChunk) {
+            if (!sawFinishReason) {
+                val synth = JSONObject().apply {
+                    put("id", lastId)
+                    put("object", "chat.completion.chunk")
+                    put("created", lastCreated)
+                    put("model", lastModel)
+                    put(
+                        "choices",
+                        org.json.JSONArray().put(
+                            JSONObject().apply {
+                                put("index", 0)
+                                put("delta", JSONObject())
+                                put("finish_reason", "stop")
+                            }
+                        )
+                    )
+                }.toString()
+                writeChunk(output, "data: $synth\n\n".toByteArray(Charsets.UTF_8))
+            }
+            if (!sawDoneMarker) {
+                writeChunk(output, "data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
             }
         }
     }

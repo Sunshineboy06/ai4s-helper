@@ -442,6 +442,17 @@ async fn run_api_key_test(
 }
 
 #[tauri::command]
+async fn set_remember_cas(
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<StatusSnapshot, String> {
+    state.set_remember_cas(enabled).await?;
+    emit_status(&app, state.inner()).await;
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
 async fn save_cas_credentials(
     username: String,
     password: String,
@@ -463,6 +474,21 @@ async fn clear_cas_credentials(
     state: State<'_, SharedState>,
 ) -> Result<StatusSnapshot, String> {
     state.clear_cas_credentials().await?;
+    emit_status(&app, state.inner()).await;
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+async fn get_saved_api_key(state: State<'_, SharedState>) -> Result<Option<String>, String> {
+    Ok(state.get_saved_api_key().await)
+}
+
+#[tauri::command]
+async fn mark_shortcut_prompted(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<StatusSnapshot, String> {
+    state.mark_shortcut_prompted().await?;
     emit_status(&app, state.inner()).await;
     Ok(state.snapshot().await)
 }
@@ -555,7 +581,14 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
     }
     emit_status(&app, &state).await;
 
-    let upstream = state.inner.read().await.config.upstream_url.clone();
+    let (upstream, active_port, remember_cas) = {
+        let guard = state.inner.read().await;
+        (
+            guard.config.upstream_url.clone(),
+            guard.active_port,
+            guard.config.remember_cas,
+        )
+    };
     let login_target = format!("{}/", upstream.trim_end_matches('/'));
     let parsed = Url::parse(&login_target).map_err(|e| format!("登录地址解析失败: {e}"))?;
 
@@ -564,8 +597,24 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
         .inner_size(1040.0, 720.0)
         .center();
 
-    if let Some((user, pass)) = state.get_cas_credentials().await {
-        builder = builder.initialization_script(&build_cas_prefill_script(&user, &pass));
+    let saved_creds = state.get_cas_credentials().await;
+    let capture_nonce = if remember_cas {
+        Some(state.begin_login_capture_session().await)
+    } else {
+        state.abort_login_capture_session().await;
+        None
+    };
+
+    if saved_creds.is_some() || capture_nonce.is_some() {
+        let (u, p) = saved_creds.unwrap_or_default();
+        let nonce_str = capture_nonce.as_deref().unwrap_or("");
+        builder = builder.initialization_script(&build_cas_helper_script(
+            &u,
+            &p,
+            active_port,
+            nonce_str,
+            remember_cas,
+        ));
     }
 
     let _win = builder
@@ -583,6 +632,7 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
 
             let Some(win) = app_clone.get_webview_window(LOGIN_WIN_LABEL) else {
+                state_clone.abort_login_capture_session().await;
                 let mut guard = state_clone.inner.write().await;
                 if guard.session_state == SessionState::LoggingIn {
                     guard.session_state = if guard.cookies.contains_key(TICKET_COOKIE_NAME) {
@@ -650,6 +700,7 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
             {
                 state_clone.set_cookies(cookie_map).await;
                 state_clone.absorb_set_cookie_headers(&resp_headers).await;
+                state_clone.commit_pending_cas_credentials().await;
                 emit_status(&app_clone, &state_clone).await;
 
                 let _ = win.close();
@@ -666,9 +717,21 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
     Ok(())
 }
 
-fn build_cas_prefill_script(username: &str, password: &str) -> String {
+fn build_cas_helper_script(
+    username: &str,
+    password: &str,
+    local_port: u16,
+    nonce: &str,
+    capture_enabled: bool,
+) -> String {
     let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
+    let nonce_json = serde_json::to_string(nonce).unwrap_or_else(|_| "\"\"".to_string());
+    let capture_flag = if capture_enabled && !nonce.is_empty() {
+        "true"
+    } else {
+        "false"
+    };
     format!(
         r#"(function() {{
   try {{
@@ -679,31 +742,12 @@ fn build_cas_prefill_script(username: &str, password: &str) -> String {
 
     const SAVED_USER = {user_json};
     const SAVED_PASS = {pass_json};
+    const CAPTURE_ENABLED = {capture_flag};
+    const CAPTURE_NONCE = {nonce_json};
+    const CAPTURE_URL = 'http://127.0.0.1:{local_port}/local/remember-cas';
     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
 
-    function fillInput(el, val) {{
-      if (!el || el.value) return false;
-      if (nativeSetter) {{
-        nativeSetter.call(el, val);
-      }} else {{
-        el.value = val;
-      }}
-      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-      return true;
-    }}
-
-    function showBanner() {{
-      if (document.getElementById('hfut-ai4s-prefill-tip') || !document.body) return;
-      const bar = document.createElement('div');
-      bar.id = 'hfut-ai4s-prefill-tip';
-      bar.textContent = '已由合肥工业大学AI4S使用助手自动填入本机保存的账号密码，请核对并完成验证登录';
-      bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:8px 16px;border-radius:99px;background:#13396a;color:#fff;font-size:12.5px;font-family:"Microsoft YaHei UI",system-ui,sans-serif;box-shadow:0 8px 24px rgba(19,57,106,0.28);pointer-events:none;';
-      document.body.appendChild(bar);
-      setTimeout(() => bar.remove(), 5000);
-    }}
-
-    function tryFill() {{
+    function findInputs() {{
       const passEl =
         document.querySelector('input[type="password"]:not([disabled])') ||
         document.querySelector('#password') ||
@@ -715,15 +759,80 @@ fn build_cas_prefill_script(username: &str, password: &str) -> String {
         document.querySelector('input[placeholder*="工号"]:not([disabled])') ||
         document.querySelector('input[placeholder*="账号"]:not([disabled])') ||
         document.querySelector('input[type="text"]:not([disabled])');
+      return {{ userEl, passEl }};
+    }}
 
+    function fillInput(el, val) {{
+      if (!el || !val || el.value) return false;
+      if (nativeSetter) {{
+        nativeSetter.call(el, val);
+      }} else {{
+        el.value = val;
+      }}
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      return true;
+    }}
+
+    function showBanner(text) {{
+      if (document.getElementById('hfut-ai4s-prefill-tip') || !document.body) return;
+      const bar = document.createElement('div');
+      bar.id = 'hfut-ai4s-prefill-tip';
+      bar.textContent = text;
+      bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:8px 16px;border-radius:99px;background:#13396a;color:#fff;font-size:12.5px;font-family:"Microsoft YaHei UI",system-ui,sans-serif;box-shadow:0 8px 24px rgba(19,57,106,0.28);pointer-events:none;';
+      document.body.appendChild(bar);
+      setTimeout(() => bar.remove(), 4800);
+    }}
+
+    let lastSent = '';
+    function reportCredentials() {{
+      if (!CAPTURE_ENABLED) return;
+      const {{ userEl, passEl }} = findInputs();
+      const u = (userEl?.value || '').trim();
+      const p = passEl?.value || '';
+      if (!u || !p) return;
+      const sig = u + '\0' + p;
+      if (sig === lastSent) return;
+      lastSent = sig;
+      const body = JSON.stringify({{ nonce: CAPTURE_NONCE, username: u, password: p }});
+      try {{
+        fetch(CAPTURE_URL, {{
+          method: 'POST',
+          mode: 'cors',
+          keepalive: true,
+          headers: {{ 'Content-Type': 'text/plain' }},
+          body
+        }}).catch(() => {{}});
+      }} catch (_) {{}}
+    }}
+
+    let listenersAttached = false;
+    function attachCaptureListeners() {{
+      if (!CAPTURE_ENABLED || listenersAttached) return;
+      listenersAttached = true;
+      document.addEventListener('submit', reportCredentials, true);
+      document.addEventListener('click', (e) => {{
+        const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], a') : null;
+        if (btn) reportCredentials();
+      }}, true);
+      document.addEventListener('keydown', (e) => {{
+        if (e.key === 'Enter') reportCredentials();
+      }}, true);
+      document.addEventListener('change', reportCredentials, true);
+      window.addEventListener('beforeunload', reportCredentials);
+    }}
+
+    function tryInit() {{
+      attachCaptureListeners();
+      const {{ userEl, passEl }} = findInputs();
       if (!userEl || !passEl) return false;
-      const filledUser = fillInput(userEl, SAVED_USER);
-      const filledPass = fillInput(passEl, SAVED_PASS);
-      if (filledUser || filledPass) {{
-        showBanner();
-        const captchaEl = document.querySelector('input[name*="captcha"], input[id*="captcha"], input[placeholder*="验证码"]');
-        if (captchaEl) {{
-          captchaEl.focus();
+      if (SAVED_USER && SAVED_PASS) {{
+        const filledUser = fillInput(userEl, SAVED_USER);
+        const filledPass = fillInput(passEl, SAVED_PASS);
+        if (filledUser || filledPass) {{
+          showBanner('已自动填入你上次保存的学号与密码，核对后点击登录即可');
+          const captchaEl = document.querySelector('input[name*="captcha"], input[id*="captcha"], input[placeholder*="验证码"]');
+          if (captchaEl) captchaEl.focus();
         }}
       }}
       return true;
@@ -732,11 +841,11 @@ fn build_cas_prefill_script(username: &str, password: &str) -> String {
     let attempts = 0;
     const timer = setInterval(() => {{
       attempts += 1;
-      if (tryFill() || attempts >= 25) {{
+      if (tryInit() || attempts >= 28) {{
         clearInterval(timer);
       }}
     }}, 250);
-    window.addEventListener('DOMContentLoaded', tryFill, {{ once: true }});
+    window.addEventListener('DOMContentLoaded', tryInit, {{ once: true }});
   }} catch (_) {{}}
 }})();"#
     )
@@ -824,7 +933,8 @@ fn setup_tray(app: &AppHandle, state: SharedState) -> tauri::Result<()> {
 fn start_keepalive_loop(app: AppHandle, state: SharedState) {
     tauri::async_runtime::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(8 * 60)).await;
+            // Keep WebVPN session fresh every 3 minutes to avoid idle timeout drops
+            tokio::time::sleep(std::time::Duration::from_secs(3 * 60)).await;
             let should_check = {
                 let guard = state.inner.read().await;
                 guard.session_state == SessionState::Connected
@@ -834,16 +944,30 @@ fn start_keepalive_loop(app: AppHandle, state: SharedState) {
             }
             if let Some(cookie_header) = state.build_cookie_header().await {
                 let upstream = state.inner.read().await.config.upstream_url.clone();
-                if let Ok((alive, headers)) =
-                    probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await
+                match probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await
                 {
-                    if alive {
+                    Ok((true, headers)) => {
                         state.absorb_set_cookie_headers(&headers).await;
                         state.mark_verified().await;
-                    } else {
-                        state.mark_expired().await;
+                        emit_status(&app, &state).await;
                     }
-                    emit_status(&app, &state).await;
+                    Ok((false, _)) => {
+                        // Double-check once after 1.5s to avoid false expiration on transient gateway hiccups
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        if let Ok((false, _)) = probe_session_with_cookie(
+                            &state.http_client,
+                            &upstream,
+                            &cookie_header,
+                        )
+                        .await
+                        {
+                            state.mark_expired().await;
+                            emit_status(&app, &state).await;
+                        }
+                    }
+                    Err(_) => {
+                        // Ignore temporary offline / Wi-Fi switch glitches; do not kill the session
+                    }
                 }
             }
         }
@@ -949,6 +1073,9 @@ pub fn run() {
             check_session_now,
             test_api_key,
             test_saved_api_key,
+            get_saved_api_key,
+            mark_shortcut_prompted,
+            set_remember_cas,
             save_cas_credentials,
             clear_cas_credentials,
             clear_synced_key,
