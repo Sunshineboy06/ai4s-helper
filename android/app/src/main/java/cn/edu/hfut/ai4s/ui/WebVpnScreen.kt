@@ -274,6 +274,14 @@ fun WebVpnScreen(
                                     }
                                 }
 
+                                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                    super.onPageCommitVisible(view, url)
+                                    val u = url.orEmpty().lowercase()
+                                    if (isLoginMode && u.contains("cas/login")) {
+                                        view?.evaluateJavascript(buildCasMobileFixJs(), null)
+                                    }
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     isLoading = false
@@ -281,6 +289,9 @@ fun WebVpnScreen(
                                         currentPageUrl = url
                                     }
                                     val u = url.orEmpty().lowercase()
+                                    if (isLoginMode && u.contains("cas/login")) {
+                                        view?.evaluateJavascript(buildCasMobileFixJs(), null)
+                                    }
                                     if (isLoginMode &&
                                         savedUsername.isNotBlank() &&
                                         savedPassword.isNotBlank() &&
@@ -381,8 +392,9 @@ private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
         domStorageEnabled = true
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(false)
-        useWideViewPort = true
-        loadWithOverviewMode = true
+        // Login pages must match the real phone width so CAS media queries don't push .box off-screen.
+        useWideViewPort = isPlatformPage
+        loadWithOverviewMode = isPlatformPage
         setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
@@ -397,6 +409,41 @@ private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
             defaultUa
         }
     }
+}
+
+/**
+ * HFUT CAS login uses `margin-left: 56%; width: 400px` with `html, body { overflow: hidden }`
+ * and WrdVPN injects `<base target="_blank">`. When a mobile WebView briefly resolves a desktop
+ * layout width, the entire login card gets pushed off-screen right, leaving a blank grey page.
+ */
+private fun buildCasMobileFixJs(): String {
+    return """
+        (function() {
+          try {
+            var metas = document.querySelectorAll('meta[name="viewport"]');
+            for (var i = 0; i < metas.length; i++) {
+              metas[i].setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+            }
+            var bases = document.querySelectorAll('base');
+            for (var j = 0; j < bases.length; j++) {
+              bases[j].setAttribute('target', '_self');
+            }
+            if (!document.getElementById('hfut-ai4s-cas-mobile-fix')) {
+              var style = document.createElement('style');
+              style.id = 'hfut-ai4s-cas-mobile-fix';
+              style.textContent =
+                'html, body { width: 100% !important; height: auto !important; min-height: 100% !important; overflow-x: hidden !important; overflow-y: auto !important; margin: 0 !important; padding: 0 !important; }' +
+                '.fluid_container, .header-wrap, #footWrap, .browser, #browser360 { display: none !important; }' +
+                '#login-form { width: 100% !important; height: auto !important; margin: 0 !important; padding: 12px 0 36px !important; }' +
+                '.box, #login { margin: 0 auto !important; left: auto !important; right: auto !important; width: calc(100% - 24px) !important; max-width: 420px !important; height: auto !important; box-sizing: border-box !important; border-radius: 14px !important; background: #fff !important; }' +
+                '#InputLogin { display: block !important; }' +
+                '.required, .button-submit { width: 100% !important; box-sizing: border-box !important; }';
+              (document.head || document.documentElement).appendChild(style);
+            }
+            window.scrollTo(0, 0);
+          } catch (e) {}
+        })();
+    """.trimIndent()
 }
 
 private fun buildPrefillJs(username: String, password: String): String {
