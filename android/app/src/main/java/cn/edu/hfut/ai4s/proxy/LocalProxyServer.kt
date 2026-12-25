@@ -267,8 +267,13 @@ class LocalProxyServer {
     private fun streamSanitizedSse(bodyStream: InputStream, output: OutputStream) {
         var isAnthropic = false
         var sawOpenAiChunk = false
+        var sawToolCalls = false
+        var hintedFinishReason: String? = null
         var sawFinishReason = false
         var sawDoneMarker = false
+        var sawAnthropicToolUse = false
+        var sawAnthropicMessageDelta = false
+        var openAnthropicBlockIndex: Int? = null
         var sawAnthropicStop = false
         var lastId = "chatcmpl-hfut-ai4s"
         var lastModel = AppConstants.DEFAULT_MODEL
@@ -296,7 +301,15 @@ class LocalProxyServer {
             val parsed = try {
                 JSONObject(payload)
             } catch (_: Exception) {
-                // Drop truncated/malformed SSE JSON frame
+                // Capture finish_reason hint before dropping WrdVPN-truncated trailing JSON frame
+                when {
+                    payload.contains("\"finish_reason\":\"tool_calls\"") ||
+                        payload.contains("\"finish_reason\": \"tool_calls\"") -> hintedFinishReason = "tool_calls"
+                    payload.contains("\"finish_reason\":\"length\"") ||
+                        payload.contains("\"finish_reason\": \"length\"") -> hintedFinishReason = "length"
+                    payload.contains("\"stop_reason\":\"tool_use\"") ||
+                        payload.contains("\"stop_reason\": \"tool_use\"") -> sawAnthropicToolUse = true
+                }
                 return
             }
 
@@ -308,14 +321,40 @@ class LocalProxyServer {
                 val choices = parsed.optJSONArray("choices")
                 if (choices != null) {
                     for (i in 0 until choices.length()) {
-                        val fr = choices.optJSONObject(i)?.opt("finish_reason")
+                        val choiceObj = choices.optJSONObject(i) ?: continue
+                        val deltaObj = choiceObj.optJSONObject("delta")
+                        if (deltaObj != null) {
+                            val tc = deltaObj.optJSONArray("tool_calls")
+                            if (tc != null && tc.length() > 0) sawToolCalls = true
+                            val fc = deltaObj.opt("function_call")
+                            if (fc != null && fc != JSONObject.NULL) sawToolCalls = true
+                        }
+                        val fr = choiceObj.opt("finish_reason")
                         if (fr != null && fr != JSONObject.NULL) sawFinishReason = true
                     }
                 }
             }
-            if (parsed.optString("type") == "message_stop") {
-                isAnthropic = true
-                sawAnthropicStop = true
+            when (parsed.optString("type")) {
+                "content_block_start" -> {
+                    isAnthropic = true
+                    if (parsed.has("index")) openAnthropicBlockIndex = parsed.optInt("index")
+                    if (parsed.optJSONObject("content_block")?.optString("type") == "tool_use") {
+                        sawAnthropicToolUse = true
+                    }
+                }
+                "content_block_stop" -> {
+                    isAnthropic = true
+                    openAnthropicBlockIndex = null
+                }
+                "message_delta" -> {
+                    isAnthropic = true
+                    val sr = parsed.optJSONObject("delta")?.opt("stop_reason")
+                    if (sr != null && sr != JSONObject.NULL) sawAnthropicMessageDelta = true
+                }
+                "message_stop" -> {
+                    isAnthropic = true
+                    sawAnthropicStop = true
+                }
             }
 
             val frame = buildString {
@@ -355,11 +394,27 @@ class LocalProxyServer {
 
         flushEvent()
 
-        if (isAnthropic && !sawAnthropicStop) {
-            val stopFrame = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-            writeChunk(output, stopFrame.toByteArray(Charsets.UTF_8))
+        if (isAnthropic) {
+            openAnthropicBlockIndex?.let { idx ->
+                val closeBlock = "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":$idx}\n\n"
+                writeChunk(output, closeBlock.toByteArray(Charsets.UTF_8))
+            }
+            if (!sawAnthropicMessageDelta) {
+                val stopReason = if (sawAnthropicToolUse) "tool_use" else "end_turn"
+                val deltaFrame = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$stopReason\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":0}}\n\n"
+                writeChunk(output, deltaFrame.toByteArray(Charsets.UTF_8))
+            }
+            if (!sawAnthropicStop) {
+                val stopFrame = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                writeChunk(output, stopFrame.toByteArray(Charsets.UTF_8))
+            }
         } else if (sawOpenAiChunk) {
             if (!sawFinishReason) {
+                val inferredReason = if (sawToolCalls || hintedFinishReason == "tool_calls") {
+                    "tool_calls"
+                } else {
+                    hintedFinishReason ?: "stop"
+                }
                 val synth = JSONObject().apply {
                     put("id", lastId)
                     put("object", "chat.completion.chunk")
@@ -371,7 +426,7 @@ class LocalProxyServer {
                             JSONObject().apply {
                                 put("index", 0)
                                 put("delta", JSONObject())
-                                put("finish_reason", "stop")
+                                put("finish_reason", inferredReason)
                             }
                         )
                     )

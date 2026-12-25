@@ -537,8 +537,13 @@ struct SseSanitizerStream<S> {
     finalized: bool,
     is_anthropic: bool,
     saw_openai_chunk: bool,
+    saw_tool_calls: bool,
+    hinted_finish_reason: Option<String>,
     saw_finish_reason: bool,
     saw_done_marker: bool,
+    saw_anthropic_tool_use: bool,
+    saw_anthropic_message_delta: bool,
+    open_anthropic_block_index: Option<i64>,
     saw_anthropic_stop: bool,
     last_id: Option<String>,
     last_model: Option<String>,
@@ -558,8 +563,13 @@ where
             finalized: false,
             is_anthropic: false,
             saw_openai_chunk: false,
+            saw_tool_calls: false,
+            hinted_finish_reason: None,
             saw_finish_reason: false,
             saw_done_marker: false,
+            saw_anthropic_tool_use: false,
+            saw_anthropic_message_delta: false,
+            open_anthropic_block_index: None,
             saw_anthropic_stop: false,
             last_id: None,
             last_model: None,
@@ -592,6 +602,24 @@ where
         }
 
         if self.is_anthropic {
+            if let Some(idx) = self.open_anthropic_block_index.take() {
+                let close_block = format!(
+                    "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{idx}}}\n\n"
+                );
+                self.pending_out.push(axum::body::Bytes::from(close_block));
+            }
+            if !self.saw_anthropic_message_delta {
+                let stop_reason = if self.saw_anthropic_tool_use {
+                    "tool_use"
+                } else {
+                    "end_turn"
+                };
+                let delta_ev = format!(
+                    "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{stop_reason}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":0}}}}\n\n"
+                );
+                self.pending_out.push(axum::body::Bytes::from(delta_ev));
+                self.saw_anthropic_message_delta = true;
+            }
             if !self.saw_anthropic_stop {
                 let stop_ev = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 self.pending_out.push(axum::body::Bytes::from(stop_ev));
@@ -599,6 +627,13 @@ where
             }
         } else if self.saw_openai_chunk {
             if !self.saw_finish_reason {
+                let inferred_reason = if self.saw_tool_calls
+                    || self.hinted_finish_reason.as_deref() == Some("tool_calls")
+                {
+                    "tool_calls"
+                } else {
+                    self.hinted_finish_reason.as_deref().unwrap_or("stop")
+                };
                 let synth = json!({
                     "id": self.last_id.clone().unwrap_or_else(|| "chatcmpl-hfut-ai4s".to_string()),
                     "object": "chat.completion.chunk",
@@ -607,7 +642,7 @@ where
                     "choices": [{
                         "index": 0,
                         "delta": {},
-                        "finish_reason": "stop"
+                        "finish_reason": inferred_reason
                     }]
                 });
                 let frame = format!("data: {synth}\n\n");
@@ -675,8 +710,22 @@ where
             return Some(b"data: [DONE]\n\n".to_vec());
         }
 
-        // Strict JSON validation: drop malformed/truncated trailing frames instead of breaking clients
+        // Strict JSON validation: capture finish_reason hint before dropping malformed/truncated trailing frames
         let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            if trimmed.contains("\"finish_reason\":\"tool_calls\"")
+                || trimmed.contains("\"finish_reason\": \"tool_calls\"")
+            {
+                self.hinted_finish_reason = Some("tool_calls".to_string());
+            } else if trimmed.contains("\"finish_reason\":\"length\"")
+                || trimmed.contains("\"finish_reason\": \"length\"")
+            {
+                self.hinted_finish_reason = Some("length".to_string());
+            }
+            if trimmed.contains("\"stop_reason\":\"tool_use\"")
+                || trimmed.contains("\"stop_reason\": \"tool_use\"")
+            {
+                self.saw_anthropic_tool_use = true;
+            }
             return None;
         };
 
@@ -695,17 +744,57 @@ where
                     self.last_created = Some(c);
                 }
                 if let Some(choices) = obj.get("choices").and_then(|v| v.as_array()) {
-                    if choices
-                        .iter()
-                        .any(|c| c.get("finish_reason").is_some_and(|fr| !fr.is_null()))
-                    {
-                        self.saw_finish_reason = true;
+                    for choice in choices {
+                        if let Some(delta) = choice.get("delta").and_then(|v| v.as_object()) {
+                            if delta
+                                .get("tool_calls")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|arr| !arr.is_empty())
+                                || delta.get("function_call").is_some_and(|v| !v.is_null())
+                            {
+                                self.saw_tool_calls = true;
+                            }
+                        }
+                        if choice.get("finish_reason").is_some_and(|fr| !fr.is_null()) {
+                            self.saw_finish_reason = true;
+                        }
                     }
                 }
             }
-            if obj.get("type").and_then(|v| v.as_str()) == Some("message_stop") {
-                self.is_anthropic = true;
-                self.saw_anthropic_stop = true;
+            match obj.get("type").and_then(|v| v.as_str()) {
+                Some("content_block_start") => {
+                    self.is_anthropic = true;
+                    if let Some(idx) = obj.get("index").and_then(|v| v.as_i64()) {
+                        self.open_anthropic_block_index = Some(idx);
+                    }
+                    if obj
+                        .get("content_block")
+                        .and_then(|cb| cb.get("type"))
+                        .and_then(|t| t.as_str())
+                        == Some("tool_use")
+                    {
+                        self.saw_anthropic_tool_use = true;
+                    }
+                }
+                Some("content_block_stop") => {
+                    self.is_anthropic = true;
+                    self.open_anthropic_block_index = None;
+                }
+                Some("message_delta") => {
+                    self.is_anthropic = true;
+                    if obj
+                        .get("delta")
+                        .and_then(|d| d.get("stop_reason"))
+                        .is_some_and(|sr| !sr.is_null())
+                    {
+                        self.saw_anthropic_message_delta = true;
+                    }
+                }
+                Some("message_stop") => {
+                    self.is_anthropic = true;
+                    self.saw_anthropic_stop = true;
+                }
+                _ => {}
             }
         }
 
@@ -841,9 +930,15 @@ mod sse_tests {
         }
 
         assert!(collected.contains("event: message_start"));
+        assert!(collected.contains("\"stop_reason\":\"end_turn\""));
         assert!(collected.contains("event: message_stop"));
-        assert!(!collected.contains("output_tok"));
         assert!(!collected.contains("data: [DONE]"));
+        for line in collected.lines() {
+            if let Some(payload) = line.strip_prefix("data: ") {
+                let parsed: Result<serde_json::Value, _> = serde_json::from_str(payload);
+                assert!(parsed.is_ok(), "invalid anthropic json emitted: {payload}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -866,6 +961,58 @@ mod sse_tests {
         assert!(collected.contains("event: response.output_text.delta"));
         assert!(collected.contains("event: response.completed"));
         assert!(!collected.contains("chat.completion.chunk"));
+    }
+
+    #[tokio::test]
+    async fn repairs_truncated_openai_tool_calls_sse_with_tool_calls_finish_reason() {
+        let raw_chunks = vec![
+            Ok(axum::body::Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl-tc\",\"object\":\"chat.completion.chunk\",\"created\":1798208852,\"model\":\"deepseek-v4.1-flash-1017\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Hefei\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+            )),
+            // Truncated final chunk from WrdVPN
+            Ok(axum::body::Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl-tc\",\"object\":\"chat.completion.chunk\",\"created\":1798208852,\"model\":\"deepseek-v4.1-flash-1017\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"time_per_out",
+            )),
+        ];
+
+        let mut sanitized = SseSanitizerStream::new(stream::iter(raw_chunks));
+        let mut collected = String::new();
+        while let Some(item) = sanitized.next().await {
+            collected.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+
+        assert!(collected.contains("\"finish_reason\":\"tool_calls\""));
+        assert!(!collected.contains("\"finish_reason\":\"stop\""));
+        assert!(collected.contains("data: [DONE]\n\n"));
+    }
+
+    #[tokio::test]
+    async fn repairs_truncated_anthropic_tool_use_sse_stream() {
+        let raw_chunks = vec![
+            Ok(axum::body::Bytes::from_static(
+                b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\"}}\n\n",
+            )),
+            Ok(axum::body::Bytes::from_static(
+                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\"}}\n\n",
+            )),
+            Ok(axum::body::Bytes::from_static(
+                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            )),
+            // Truncated trailing message_delta
+            Ok(axum::body::Bytes::from_static(
+                b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"out",
+            )),
+        ];
+
+        let mut sanitized = SseSanitizerStream::new(stream::iter(raw_chunks));
+        let mut collected = String::new();
+        while let Some(item) = sanitized.next().await {
+            collected.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+
+        assert!(collected.contains("\"type\":\"content_block_stop\",\"index\":0"));
+        assert!(collected.contains("\"stop_reason\":\"tool_use\""));
+        assert!(collected.contains("event: message_stop"));
     }
 }
 

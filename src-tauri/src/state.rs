@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, RwLock};
 
 pub const APP_ID: &str = "hfut-ai4s-helper";
 pub const APP_NAME: &str = "合肥工业大学AI4S使用助手";
-pub const APP_VERSION: &str = "1.2.2";
+pub const APP_VERSION: &str = "1.2.3";
 pub const APP_IDENTIFIER: &str = "cn.edu.hfut.ai4s-helper";
 pub const DEFAULT_PORT: u16 = 8787;
 pub const PORT_FALLBACK_START: u16 = 8787;
