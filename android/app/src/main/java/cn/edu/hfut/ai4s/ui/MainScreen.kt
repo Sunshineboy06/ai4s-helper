@@ -332,9 +332,10 @@ private fun ChatTab(ui: MainUiState, runtime: RuntimeUiState, vm: MainViewModel)
                         OutlinedButton(
                             onClick = { vm.selectTab(2) },
                             shape = RoundedCornerShape(99.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                         ) {
-                            Text("前往连接设置")
+                            Text("连接设置", maxLines = 1, softWrap = false)
                         }
                     }
                 }

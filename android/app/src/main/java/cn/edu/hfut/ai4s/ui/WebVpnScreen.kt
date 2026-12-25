@@ -1,18 +1,27 @@
 package cn.edu.hfut.ai4s.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,12 +50,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +79,7 @@ fun WebVpnScreen(
     onLoginSuccess: (cookieHeader: String) -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     val isLoginMode = mode == "login"
     val targetUrl = remember(mode, upstreamUrl) {
         if (isLoginMode) "${upstreamUrl.trimEnd('/')}/"
@@ -79,6 +93,11 @@ fun WebVpnScreen(
     var manualVerifySeq by remember { mutableIntStateOf(0) }
     var hasTicketDetected by remember { mutableStateOf(false) }
     var lastProbeDiagnostic by remember { mutableStateOf<String?>(null) }
+    var domDiagText by remember { mutableStateOf("") }
+    var diagDismissed by remember { mutableStateOf(false) }
+    var blankDetected by remember { mutableStateOf(false) }
+    val httpErrors = remember { mutableStateListOf<String>() }
+    val consoleErrors = remember { mutableStateListOf<String>() }
     var statusTip by remember {
         mutableStateOf(
             if (isLoginMode) "请完成合工大统一身份认证，成功后将自动返回"
@@ -89,6 +108,21 @@ fun WebVpnScreen(
 
     val looksLoggedInOnWebVpn = remember(currentPageUrl) {
         isWebVpnLoggedInUrl(currentPageUrl)
+    }
+
+    // Automatically run DOM diagnostic 2.5s after page changes so blank SPA screens explain themselves
+    LaunchedEffect(currentPageUrl, isLoading) {
+        if (isLoading) return@LaunchedEffect
+        delay(2200)
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
+            val summary = formatDomDiagnostic(raw)
+            domDiagText = summary.text
+            if (summary.isBlank && !isLoginMode) {
+                blankDetected = true
+                diagDismissed = false
+            }
+        }
     }
 
     // Poll CookieManager in login mode to capture HttpOnly wengine_vpn_ticketwebvpn_hfut_edu_cn
@@ -193,8 +227,29 @@ fun WebVpnScreen(
                             Text("立即验证", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        TextButton(onClick = { webViewRef?.reload() }) {
-                            Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        TextButton(
+                            onClick = {
+                                try {
+                                    val urlToOpen = currentPageUrl.ifBlank { targetUrl }
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)))
+                                } catch (_: Exception) {
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("浏览器", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = {
+                                httpErrors.clear()
+                                consoleErrors.clear()
+                                blankDetected = false
+                                diagDismissed = false
+                                webViewRef?.reload()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("刷新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -236,12 +291,23 @@ fun WebVpnScreen(
                                 }
 
                                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                    if (!isLoginMode &&
-                                        consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                                    val level = consoleMessage?.messageLevel()
+                                    val msg = consoleMessage?.message().orEmpty().trim()
+                                    val src = consoleMessage?.sourceId().orEmpty().substringAfterLast('/')
+                                    val line = consoleMessage?.lineNumber() ?: 0
+                                    if (msg.isNotBlank() &&
+                                        (level == ConsoleMessage.MessageLevel.ERROR ||
+                                            (level == ConsoleMessage.MessageLevel.WARNING &&
+                                                (msg.contains("CORS", ignoreCase = true) ||
+                                                    msg.contains("blocked", ignoreCase = true) ||
+                                                    msg.contains("module", ignoreCase = true))))
                                     ) {
-                                        val msg = consoleMessage.message().orEmpty()
-                                        if (msg.isNotBlank() && !msg.contains("Unexpected token '<'")) {
+                                        val entry = "[$src:$line] ${msg.take(120)}"
+                                        if (consoleErrors.size >= 6) consoleErrors.removeAt(0)
+                                        if (!consoleErrors.contains(entry)) consoleErrors.add(entry)
+                                        if (!isLoginMode && !msg.contains("Unexpected token '<'")) {
                                             statusTip = "页面异常：${msg.take(60)}"
+                                            diagDismissed = false
                                         }
                                     }
                                     return super.onConsoleMessage(consoleMessage)
@@ -260,6 +326,7 @@ fun WebVpnScreen(
                                 ) {
                                     super.onPageStarted(view, url, favicon)
                                     isLoading = true
+                                    blankDetected = false
                                     if (!url.isNullOrBlank()) {
                                         currentPageUrl = url
                                         val lower = url.lowercase()
@@ -291,13 +358,60 @@ fun WebVpnScreen(
                                     error: WebResourceError?
                                 ) {
                                     super.onReceivedError(view, request, error)
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    val shortPath = urlStr.substringAfter("webvpn.hfut.edu.cn").take(64).ifBlank { urlStr.take(64) }
+                                    val errDesc = "NET(${error?.errorCode}) ${error?.description}: $shortPath"
                                     if (request?.isForMainFrame == true) {
                                         statusTip = "页面加载出错：${error?.description ?: "请检查网络"}"
+                                        diagDismissed = false
                                     }
+                                    if (!urlStr.endsWith("favicon.ico")) {
+                                        if (httpErrors.size >= 8) httpErrors.removeAt(0)
+                                        if (!httpErrors.contains(errDesc)) httpErrors.add(errDesc)
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    val code = errorResponse?.statusCode ?: 0
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    if (code >= 400 && !urlStr.endsWith("favicon.ico")) {
+                                        val shortPath = urlStr.substringAfter("webvpn.hfut.edu.cn").take(64).ifBlank { urlStr.take(64) }
+                                        val entry = "HTTP $code ${if (request?.isForMainFrame == true) "[主文档] " else ""}$shortPath"
+                                        if (httpErrors.size >= 8) httpErrors.removeAt(0)
+                                        if (!httpErrors.contains(entry)) httpErrors.add(entry)
+                                        if (request?.isForMainFrame == true) {
+                                            statusTip = "页面返回 HTTP $code"
+                                            diagDismissed = false
+                                        }
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    val entry = "SSL(${error?.primaryError}) ${error?.url.orEmpty().take(50)}"
+                                    if (httpErrors.size >= 8) httpErrors.removeAt(0)
+                                    if (!httpErrors.contains(entry)) httpErrors.add(entry)
+                                    statusTip = "SSL 证书异常（代码 ${error?.primaryError}）"
+                                    diagDismissed = false
+                                    handler?.cancel()
                                 }
 
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
+                                    if (!isLoginMode) {
+                                        view?.evaluateJavascript(
+                                            "(function(){if(window.__ai4sDiagHook)return;window.__ai4sDiagHook=1;window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;console.error('REJECT: '+(r&&(r.message||r.stack||String(r))||'unknown'));});window.addEventListener('error',function(e){if(e&&e.message)console.error('WINERR: '+e.message);});})();",
+                                            null
+                                        )
+                                    }
                                     val u = url.orEmpty().lowercase()
                                     if (isCasLoginUrl(u)) {
                                         view?.settings?.apply {
@@ -326,7 +440,9 @@ fun WebVpnScreen(
                                             useWideViewPort = true
                                             loadWithOverviewMode = true
                                         }
-                                        statusTip = "查看额度与复制你的 sk- 密钥"
+                                        if (consoleErrors.isEmpty() && httpErrors.isEmpty()) {
+                                            statusTip = "查看额度与复制你的 sk- 密钥"
+                                        }
                                     }
                                     if (savedUsername.isNotBlank() &&
                                         savedPassword.isNotBlank() &&
@@ -338,12 +454,100 @@ fun WebVpnScreen(
                                             null
                                         )
                                     }
+                                    view?.evaluateJavascript(buildDomDiagnosticJs()) { raw ->
+                                        val summary = formatDomDiagnostic(raw)
+                                        domDiagText = summary.text
+                                        if (summary.isBlank && !isLoginMode) {
+                                            blankDetected = true
+                                        }
+                                    }
                                 }
                             }
                             loadUrl(targetUrl)
                         }
                     }
                 )
+            }
+
+            // Diagnostic card for blank AI4S SPA screens / HTTP errors / JS errors
+            val shouldShowDiag = !isLoginMode && !diagDismissed &&
+                (blankDetected || httpErrors.isNotEmpty() || consoleErrors.isNotEmpty())
+            if (shouldShowDiag) {
+                val diagReport = buildString {
+                    if (domDiagText.isNotBlank()) appendLine(domDiagText)
+                    if (httpErrors.isNotEmpty()) {
+                        appendLine("HTTP/网络异常:")
+                        httpErrors.forEach { appendLine("• $it") }
+                    }
+                    if (consoleErrors.isNotEmpty()) {
+                        appendLine("JS 报错:")
+                        consoleErrors.forEach { appendLine("• $it") }
+                    }
+                }.trim()
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "白屏/异常实时诊断",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row {
+                                TextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("AI4S-Diag", diagReport))
+                                        statusTip = "诊断信息已复制"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("复制", fontSize = 12.sp)
+                                }
+                                TextButton(
+                                    onClick = { diagDismissed = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("收起", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = diagReport.ifBlank { "页面已加载但内容为空，正在采集详情…" },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(currentPageUrl.ifBlank { targetUrl }))
+                                    )
+                                } catch (_: Exception) {
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                        ) {
+                            Text("改用系统浏览器打开 ↗", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
 
             // Friendly status pill after CAS redirects back to WebVPN so user never stares at a blank SPA
@@ -488,6 +692,80 @@ private fun buildCasMobileFixJs(): String {
           } catch (e) {}
         })();
     """.trimIndent()
+}
+
+private data class DomDiagnosticSummary(
+    val text: String,
+    val isBlank: Boolean
+)
+
+private fun buildDomDiagnosticJs(): String {
+    return """
+        (function() {
+          try {
+            var u = location.href || '';
+            var t = document.title || '';
+            var b = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
+            var children = document.body ? document.body.children.length : -1;
+            var htmlLen = document.documentElement ? document.documentElement.innerHTML.length : -1;
+            var rootEl = document.querySelector('#app, #root, [data-v-app]');
+            var rootLen = rootEl ? (rootEl.innerHTML || '').length : -1;
+            var scripts = document.querySelectorAll('script[src]').length;
+            return JSON.stringify({
+              url: u,
+              title: t,
+              textLen: b.length,
+              textHead: b.slice(0, 60),
+              children: children,
+              rootLen: rootLen,
+              htmlLen: htmlLen,
+              scripts: scripts
+            });
+          } catch (e) {
+            return JSON.stringify({ err: String(e) });
+          }
+        })();
+    """.trimIndent()
+}
+
+private fun formatDomDiagnostic(rawJsResult: String?): DomDiagnosticSummary {
+    if (rawJsResult.isNullOrBlank() || rawJsResult == "null") {
+        return DomDiagnosticSummary("DOM: 读取为空", isBlank = false)
+    }
+    return try {
+        // evaluateJavascript wraps string return values in JSON quotes
+        val unquoted = if (rawJsResult.startsWith("\"")) {
+            JSONObject("{\"v\":$rawJsResult}").optString("v", rawJsResult)
+        } else {
+            rawJsResult
+        }
+        val obj = JSONObject(unquoted)
+        val err = if (obj.has("err") && !obj.isNull("err")) obj.optString("err", "") else ""
+        if (err.isNotBlank()) {
+            return DomDiagnosticSummary("DOM异常: $err", isBlank = true)
+        }
+        val fullUrl = obj.optString("url", "")
+        val shortUrl = fullUrl.substringAfter("webvpn.hfut.edu.cn").take(80).ifBlank { fullUrl.take(80) }
+        val title = obj.optString("title", "")
+        val textLen = obj.optInt("textLen", 0)
+        val textHead = obj.optString("textHead", "")
+        val children = obj.optInt("children", -1)
+        val rootLen = obj.optInt("rootLen", -1)
+        val htmlLen = obj.optInt("htmlLen", -1)
+        val scripts = obj.optInt("scripts", 0)
+        val text = buildString {
+            appendLine("URL: $shortUrl")
+            appendLine("标题: ${title.ifBlank { "(空)" }} | textLen=$textLen | children=$children | rootLen=$rootLen")
+            append("htmlLen=$htmlLen | scripts=$scripts")
+            if (textHead.isNotBlank()) {
+                appendLine()
+                append("正文前段: $textHead")
+            }
+        }
+        DomDiagnosticSummary(text = text, isBlank = textLen < 5)
+    } catch (_: Exception) {
+        DomDiagnosticSummary("DOM原始: ${rawJsResult.take(140)}", isBlank = false)
+    }
 }
 
 private fun buildPrefillJs(username: String, password: String): String {
