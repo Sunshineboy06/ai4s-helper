@@ -1,24 +1,24 @@
-# 合肥工业大学AI4S使用助手（Windows / macOS / Android）
+# 合肥工业大学AI4S使用助手（Windows / macOS）
 
-让合肥工业大学师生在**非校园网环境**下，免客户端 VPN 审批、免手动 F12 抓包，在电脑端和安卓手机端轻松使用学校 AI4S 科研一体化平台大模型（每日 1 亿免费 Token）。
+让合肥工业大学师生在**非校园网环境**下，免客户端 VPN 审批、免手动 F12 抓包，在 Windows 和 macOS 电脑端轻松使用学校 AI4S 科研一体化平台大模型（每日 1 亿免费 Token）。
 
-## 三端全功能特性
+## 双端全功能特性
 
-| 能力 | Windows 版 | macOS 版（Apple Silicon / Intel） | Android 安卓版（APK） |
-| --- | --- | --- | --- |
-| 内置 WebVPN 登录与 HttpOnly Cookie 提取 | WebView2 原生支持 | WKWebView 原生支持 | Android WebView + CookieManager |
-| 账号密码与 `sk-` 密钥本机加密 | Windows DPAPI | macOS 系统钥匙串（Keychain） | Android Keystore (`AES256-GCM`) |
-| 后台运行与自动保活 | 右下角托盘常驻 + 8 分钟保活 | 顶部菜单栏 + 点击 Dock 唤起 | 前台通知保活服务 + 8 分钟保活 |
-| 核心形态 | 本地代理 + Learning OS 自动同步 | 本地代理 + Learning OS 自动同步 | **内置高颜值流式对话 + 可选本机代理二合一** |
-| 端口自愈与发现文件 | `%APPDATA%\cn.edu.hfut.ai4s-helper\runtime.json` | `~/Library/Application Support/cn.edu.hfut.ai4s-helper/runtime.json` | `127.0.0.1:8787..=8792` 自动顺延 |
+| 能力 | Windows 版 | macOS 版（Apple Silicon / Intel） |
+| --- | --- | --- |
+| 内置 WebVPN 登录与 HttpOnly Cookie 提取 | WebView2 原生支持 | WKWebView 原生支持 |
+| 账号密码与 `sk-` 密钥本机加密 | Windows DPAPI | macOS 系统钥匙串（Keychain） |
+| 后台运行与自动保活 | 右下角托盘常驻 + 3 分钟保活 | 顶部菜单栏 + 点击 Dock 唤起 + 3 分钟保活 |
+| 核心形态 | 本地代理 + SSE 截断净化 + Learning OS 自动同步 | 本地代理 + SSE 截断净化 + Learning OS 自动同步 |
+| 端口自愈与发现文件 | `%APPDATA%\cn.edu.hfut.ai4s-helper\runtime.json` | `~/Library/Application Support/cn.edu.hfut.ai4s-helper/runtime.json` |
 
 ## 三步快速上手
 
-1. **登录学校 WebVPN**：运行助手，点击「登录 WebVPN」，在弹出的官方统一身份认证窗口登录（可选择本机加密记住学号与密码，下次自动预填）。
+1. **登录学校 WebVPN**：运行助手，点击「登录 WebVPN」，在弹出的官方统一身份认证窗口登录（默认开启本机加密记住学号与密码，下次自动预填）。
 2. **填入并保存 AI4S 密钥（仅需一次）**：点击「打开平台取密钥」复制 `sk-...`，粘贴并点击「验证并保存」即可长期复用，并自动同步给 Learning OS。
 3. **在客户端直接使用**：
    - **Learning OS（校友推荐）**：支持自动发现本助手并同步配置，也可在 `设置 › AI › 自己填 API Key` 填入 `http://127.0.0.1:8787/v1`。
-   - **其他客户端**：填入 `http://127.0.0.1:8787/v1`（Claude Code 使用 `http://127.0.0.1:8787`）与自己的 `sk-` 密钥即可。
+   - **其他客户端（Claude Code / Codex / WorkBuddy / DeepSeek Harness / Cherry Studio / Chatbox）**：填入 `http://127.0.0.1:8787/v1`（Claude Code 使用 `http://127.0.0.1:8787`）与自己的 `sk-` 密钥即可。
 
 > **macOS 首次打开提示**：由于开源个人分发未购买 Apple 商业开发者公证证书，macOS 首次打开若提示「无法验证开发者」或「已损坏」，在「应用程序」中拖入后于终端执行一次：
 > ```bash
@@ -39,7 +39,7 @@
 {
   "app": "hfut-ai4s-helper",
   "name": "合肥工业大学AI4S使用助手",
-  "version": "1.1.0",
+  "version": "1.2.4",
   "pid": 29176,
   "port": 8787,
   "base_url": "http://127.0.0.1:8787/v1",
@@ -59,9 +59,8 @@
 ### 方式 A：没 Mac 电脑也能免费云端打出 macOS `.dmg`（推荐）
 项目已内置 GitHub Actions 工作流 [.github/workflows/build-release.yml](.github/workflows/build-release.yml)：
 1. 把本文件夹推送到任意 GitHub 仓库（公开或私有均可）。
-2. 在 GitHub 仓库页面点击 **Actions → Build Windows & macOS Releases → Run workflow**（或推送 `v1.1.0` tag 自动发布 Release）。
+2. 在 GitHub 仓库页面点击 **Actions → Build Desktop Releases (Windows & macOS) → Run workflow**（或推送 `desktop-v*` / `v*` tag 自动发布 Release）。
 3. 约 5 分钟后直接下载：
-   - `合肥工业大学AI4S使用助手-Android.apk`（安卓二合一：内置流式对话 + 本机代理）
    - `合肥工业大学AI4S使用助手-macOS-AppleSilicon.dmg`（M1/M2/M3/M4 Mac）
    - `合肥工业大学AI4S使用助手-macOS-Intel.dmg`（Intel Mac）
    - `合肥工业大学AI4S使用助手-Windows-x64.exe`
