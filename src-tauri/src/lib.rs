@@ -1,5 +1,6 @@
 mod proxy;
 mod state;
+mod updater;
 mod vault;
 
 use proxy::{emit_status, probe_session_with_cookie, start_proxy};
@@ -12,7 +13,8 @@ use std::process::Command;
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use updater::{check_for_updates, UpdateCheckResult};
 use url::Url;
 
 const LOGIN_WIN_LABEL: &str = "webvpn-login";
@@ -70,11 +72,14 @@ async fn open_platform_window(app: AppHandle, state: State<'_, SharedState>) -> 
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
     let parsed = Url::parse(url.trim()).map_err(|_| "链接格式无效".to_string())?;
-    let host = parsed.host_str().unwrap_or("");
-    let allowed = matches!(
-        host,
-        "learningos2026.xyz" | "www.learningos2026.xyz" | "github.com" | "webvpn.hfut.edu.cn"
-    );
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let allowed = host == "learningos2026.xyz"
+        || host.ends_with(".learningos2026.xyz")
+        || host == "github.com"
+        || host.ends_with(".githubusercontent.com")
+        || host == "cnb.cool"
+        || host.ends_with(".cnb.cool")
+        || host == "webvpn.hfut.edu.cn";
     if !allowed || (parsed.scheme() != "https" && parsed.scheme() != "http") {
         return Err("不允许打开非白名单外部链接".to_string());
     }
@@ -107,6 +112,11 @@ async fn open_external_url(url: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, SharedState>) -> Result<UpdateCheckResult, String> {
+    check_for_updates(&state.http_client).await
 }
 
 #[tauri::command]
@@ -904,7 +914,20 @@ pub fn run() {
                 }
             });
 
-            start_keepalive_loop(app.handle().clone(), shared);
+            start_keepalive_loop(app.handle().clone(), shared.clone());
+
+            // Silent background update check 3 seconds after launch (never blocks or shows errors)
+            let app_for_update = app.handle().clone();
+            let client_for_update = shared.http_client.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                if let Ok(info) = check_for_updates(&client_for_update).await {
+                    if info.has_update {
+                        let _ = app_for_update.emit("update-available", &info);
+                    }
+                }
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -920,6 +943,7 @@ pub fn run() {
             open_login_window,
             open_platform_window,
             open_external_url,
+            check_update,
             create_desktop_shortcut,
             set_manual_cookie,
             check_session_now,

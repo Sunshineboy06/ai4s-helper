@@ -103,6 +103,13 @@ const el = {
 
   // Settings dialog
   openSettingsBtn: document.getElementById("openSettingsBtn"),
+  checkUpdateBtn: document.getElementById("checkUpdateBtn"),
+  checkUpdateLabel: document.getElementById("checkUpdateLabel"),
+  updateBanner: document.getElementById("updateBanner"),
+  updateTitle: document.getElementById("updateTitle"),
+  updateNotes: document.getElementById("updateNotes"),
+  updateDownloadBtn: document.getElementById("updateDownloadBtn"),
+  dismissUpdateBtn: document.getElementById("dismissUpdateBtn"),
   createShortcutBtn: document.getElementById("createShortcutBtn"),
   createShortcutLabel: document.getElementById("createShortcutLabel"),
   quickShortcutBtn: document.getElementById("quickShortcutBtn"),
@@ -121,6 +128,7 @@ const el = {
 
 let currentSnapshot = null;
 let editingApiKey = false;
+let pendingUpdateUrl = "";
 
 // ---- Reusable Accessible Tab Group Helper ----
 function bindTabGroup(tabSelector, panelSelector, onBeforeMatch = true) {
@@ -515,6 +523,47 @@ el.openPlatformBtn.addEventListener("click", async () => {
   }
 });
 
+function showUpdateBanner(info) {
+  if (!info || !info.has_update) return;
+  pendingUpdateUrl = info.download_url || info.release_page || LEARNING_OS_HFUT_URL;
+  el.updateTitle.textContent = `发现新版本 v${info.latest_version}（当前 v${info.current_version} · ${info.platform_label}）`;
+  el.updateNotes.textContent = info.notes || "点击右侧按钮前往下载最新安装包。";
+  el.updateBanner.hidden = false;
+}
+
+el.updateDownloadBtn.addEventListener("click", () => {
+  if (pendingUpdateUrl) openExternal(pendingUpdateUrl);
+});
+
+el.dismissUpdateBtn.addEventListener("click", () => {
+  el.updateBanner.hidden = true;
+});
+
+el.checkUpdateBtn.addEventListener("click", async () => {
+  el.checkUpdateBtn.disabled = true;
+  const oldText = el.checkUpdateLabel.textContent;
+  el.checkUpdateLabel.textContent = "检查中…";
+  try {
+    const info = await invoke("check_update");
+    if (info.has_update) {
+      showUpdateBanner(info);
+      el.checkUpdateLabel.textContent = `发现 v${info.latest_version}`;
+    } else {
+      el.checkUpdateLabel.textContent = `已是最新 v${info.current_version}`;
+    }
+    setTimeout(() => {
+      el.checkUpdateLabel.textContent = oldText;
+      el.checkUpdateBtn.disabled = false;
+    }, 2600);
+  } catch {
+    el.checkUpdateLabel.textContent = "暂未发布新版";
+    setTimeout(() => {
+      el.checkUpdateLabel.textContent = oldText;
+      el.checkUpdateBtn.disabled = false;
+    }, 2400);
+  }
+});
+
 async function handleCreateShortcut(triggerBtn, labelEl) {
   triggerBtn.disabled = true;
   const oldText = labelEl.textContent;
@@ -798,6 +847,9 @@ async function bootstrap() {
     if (tauriEvent?.listen) {
       await tauriEvent.listen("proxy-status-updated", (event) => {
         if (event.payload) renderSnapshot(event.payload);
+      });
+      await tauriEvent.listen("update-available", (event) => {
+        if (event.payload) showUpdateBanner(event.payload);
       });
     }
   } catch (err) {

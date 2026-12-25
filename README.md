@@ -1,16 +1,16 @@
-# 合肥工业大学AI4S使用助手（Windows & macOS）
+# 合肥工业大学AI4S使用助手（Windows / macOS / Android）
 
-让合肥工业大学师生在**非校园网环境**下，免客户端 VPN 审批、免手动 F12 抓包，直接使用 **Learning OS**、Cherry Studio、Chatbox、Cursor、Claude Code、Codex 与 OpenAI SDK 调用学校 AI4S 科研一体化平台大模型。
+让合肥工业大学师生在**非校园网环境**下，免客户端 VPN 审批、免手动 F12 抓包，在电脑端和安卓手机端轻松使用学校 AI4S 科研一体化平台大模型（每日 1 亿免费 Token）。
 
-## 双端全功能对等特性
+## 三端全功能特性
 
-| 能力 | Windows 版 | macOS 版（Apple Silicon / Intel） |
-| --- | --- | --- |
-| 内置 WebVPN 登录与 HttpOnly Cookie 提取 | WebView2 原生支持 | WKWebView 原生支持 |
-| 账号密码与 `sk-` 密钥本机加密 | Windows DPAPI (`CryptProtectData`) | macOS 系统钥匙串（Keychain） |
-| 后台运行不退出、免重复登录 | 右下角系统托盘常驻 + 8 分钟保活 | 顶部菜单栏常驻 + 点击 Dock 唤起 + 8 分钟保活 |
-| 端口自愈与发现文件 | `%APPDATA%\cn.edu.hfut.ai4s-helper\runtime.json` | `~/Library/Application Support/cn.edu.hfut.ai4s-helper/runtime.json` |
-| Learning OS 自动同步 | `http://127.0.0.1:<port>/local/sync` | `http://127.0.0.1:<port>/local/sync` |
+| 能力 | Windows 版 | macOS 版（Apple Silicon / Intel） | Android 安卓版（APK） |
+| --- | --- | --- | --- |
+| 内置 WebVPN 登录与 HttpOnly Cookie 提取 | WebView2 原生支持 | WKWebView 原生支持 | Android WebView + CookieManager |
+| 账号密码与 `sk-` 密钥本机加密 | Windows DPAPI | macOS 系统钥匙串（Keychain） | Android Keystore (`AES256-GCM`) |
+| 后台运行与自动保活 | 右下角托盘常驻 + 8 分钟保活 | 顶部菜单栏 + 点击 Dock 唤起 | 前台通知保活服务 + 8 分钟保活 |
+| 核心形态 | 本地代理 + Learning OS 自动同步 | 本地代理 + Learning OS 自动同步 | **内置高颜值流式对话 + 可选本机代理二合一** |
+| 端口自愈与发现文件 | `%APPDATA%\cn.edu.hfut.ai4s-helper\runtime.json` | `~/Library/Application Support/cn.edu.hfut.ai4s-helper/runtime.json` | `127.0.0.1:8787..=8792` 自动顺延 |
 
 ## 三步快速上手
 
@@ -61,6 +61,7 @@
 1. 把本文件夹推送到任意 GitHub 仓库（公开或私有均可）。
 2. 在 GitHub 仓库页面点击 **Actions → Build Windows & macOS Releases → Run workflow**（或推送 `v1.1.0` tag 自动发布 Release）。
 3. 约 5 分钟后直接下载：
+   - `合肥工业大学AI4S使用助手-Android.apk`（安卓二合一：内置流式对话 + 本机代理）
    - `合肥工业大学AI4S使用助手-macOS-AppleSilicon.dmg`（M1/M2/M3/M4 Mac）
    - `合肥工业大学AI4S使用助手-macOS-Intel.dmg`（Intel Mac）
    - `合肥工业大学AI4S使用助手-Windows-x64.exe`

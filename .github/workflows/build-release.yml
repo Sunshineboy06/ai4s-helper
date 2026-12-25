@@ -1,4 +1,4 @@
-name: Build Windows & macOS Releases
+name: Build Windows, macOS & Android Releases
 
 on:
   workflow_dispatch:
@@ -97,9 +97,54 @@ jobs:
           name: hfut-ai4s-helper-windows-x64
           path: release-out/*.exe
 
+  build-android:
+    name: Build Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Generate release keystore (ephemeral if secret unset)
+        run: |
+          keytool -genkeypair -v \
+            -keystore android/release.keystore \
+            -storepass hfutai4s2026 \
+            -keypass hfutai4s2026 \
+            -alias hfut_ai4s \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=HFUT AI4S Community, O=HFUT, C=CN"
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Collect APK artifact
+        run: |
+          mkdir -p release-out
+          APK_FILE=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          cp "$APK_FILE" "release-out/合肥工业大学AI4S使用助手-Android.apk"
+          ls -lh release-out
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hfut-ai4s-helper-android-apk
+          path: release-out/*.apk
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

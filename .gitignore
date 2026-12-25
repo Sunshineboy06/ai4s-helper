@@ -4,7 +4,15 @@
 *.exe
 *.dmg
 *.app/
+*.apk
 /release-out/
+
+# Android build artifacts
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/*.keystore
 
 # OS & editor files
 .DS_Store
