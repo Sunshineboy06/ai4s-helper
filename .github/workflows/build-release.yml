@@ -138,10 +138,14 @@ jobs:
               echo "::error::Failed to unlock ANDROID_KEYSTORE_BASE64 with ANDROID_KEYSTORE_PASSWORD. Please check your GitHub Secrets."
               exit 1
             fi
-            if [ -z "$CLEAN_ALIAS" ]; then
-              DETECTED_ALIAS="$(printf '%s\n' "$KEYTOOL_OUT" | awk -F',' '/PrivateKeyEntry/ {print $1; exit}' | tr -d '\r\n')"
+            if [ -z "$CLEAN_ALIAS" ] || ! keytool -list -keystore android/release.keystore -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              DETECTED_ALIAS="$(printf '%s\n' "$KEYTOOL_OUT" | awk -F',' '/PrivateKeyEntry/ {gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit}' | tr -d '\r\n')"
               if [ -n "$DETECTED_ALIAS" ]; then
+                echo "::warning::Configured ANDROID_KEY_ALIAS did not match keystore entry; auto-detected PrivateKeyEntry alias from keystore."
                 KEY_ALIAS="$DETECTED_ALIAS"
+              else
+                echo "::error::Could not find any PrivateKeyEntry alias inside ANDROID_KEYSTORE_BASE64."
+                exit 1
               fi
             fi
           else
