@@ -18,6 +18,8 @@ import java.util.concurrent.TimeUnit
 
 data class ProbeResult(
     val alive: Boolean,
+    val statusCode: Int = 0,
+    val contentType: String? = null,
     val refreshedCookieHeader: String? = null,
     val error: String? = null
 )
@@ -71,6 +73,25 @@ object Ai4sClient {
         return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
+    fun mergeCookieStrings(vararg rawHeaders: String?): String {
+        val map = LinkedHashMap<String, String>()
+        rawHeaders.forEach { raw ->
+            if (raw.isNullOrBlank()) return@forEach
+            raw.split(";").forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val k = part.substring(0, idx).trim()
+                    val v = part.substring(idx + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+                }
+            }
+        }
+        if (map.isNotEmpty() && !map.containsKey("show_vpn")) {
+            map["show_vpn"] = "1"
+        }
+        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
     fun isExpiredResponse(statusCode: Int, contentType: String?): Boolean {
         val lower = contentType?.lowercase().orEmpty()
         return statusCode in listOf(301, 302, 303, 307, 308) ||
@@ -100,15 +121,25 @@ object Ai4sClient {
                 .build()
             try {
                 shortClient.newCall(req).execute().use { resp ->
-                    val alive = !isExpiredResponse(resp.code, resp.header("Content-Type"))
+                    val ctype = resp.header("Content-Type")
+                    val alive = !isExpiredResponse(resp.code, ctype)
                     val merged = if (alive) {
                         val setCookies = resp.headers("Set-Cookie")
                         if (setCookies.isNotEmpty()) mergeSetCookieHeaders(cookieHeader, setCookies) else null
                     } else null
-                    ProbeResult(alive = alive, refreshedCookieHeader = merged)
+                    ProbeResult(
+                        alive = alive,
+                        statusCode = resp.code,
+                        contentType = ctype,
+                        refreshedCookieHeader = merged,
+                        error = null
+                    )
                 }
             } catch (e: Exception) {
-                ProbeResult(alive = false, error = "网络连接失败：${e.message}")
+                ProbeResult(
+                    alive = false,
+                    error = "网络连接失败：${e.javaClass.simpleName}: ${e.message ?: "请检查网络"}"
+                )
             }
         }
 

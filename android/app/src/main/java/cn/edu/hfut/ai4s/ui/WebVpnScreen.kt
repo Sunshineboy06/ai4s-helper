@@ -1,35 +1,53 @@
 package cn.edu.hfut.ai4s.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.edu.hfut.ai4s.data.AppConstants
@@ -52,8 +70,14 @@ fun WebVpnScreen(
         if (isLoginMode) "${upstreamUrl.trimEnd('/')}/"
         else "${upstreamUrl.trimEnd('/')}/#/research/models"
     }
+    val currentOnLoginSuccess by rememberUpdatedState(onLoginSuccess)
 
+    var loadProgress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
+    var currentPageUrl by remember { mutableStateOf(targetUrl) }
+    var manualVerifySeq by remember { mutableIntStateOf(0) }
+    var hasTicketDetected by remember { mutableStateOf(false) }
+    var lastProbeDiagnostic by remember { mutableStateOf<String?>(null) }
     var statusTip by remember {
         mutableStateOf(
             if (isLoginMode) "请完成合工大统一身份认证，成功后将自动返回"
@@ -62,26 +86,68 @@ fun WebVpnScreen(
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    val looksLoggedInOnWebVpn = remember(currentPageUrl) {
+        isWebVpnLoggedInUrl(currentPageUrl)
+    }
+
     // Poll CookieManager in login mode to capture HttpOnly wengine_vpn_ticketwebvpn_hfut_edu_cn
-    LaunchedEffect(isLoginMode, upstreamUrl) {
+    LaunchedEffect(isLoginMode, upstreamUrl, manualVerifySeq) {
         if (!isLoginMode) return@LaunchedEffect
         var lastProbedCookie = ""
+        var lastProbeAtMs = 0L
+        val forceFirstCheck = manualVerifySeq > 0
+
         while (true) {
-            delay(900)
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.flush()
-            val rawCookie = cookieManager.getCookie(AppConstants.WEBVPN_ORIGIN).orEmpty()
-            if (rawCookie.contains(AppConstants.TICKET_COOKIE_NAME)) {
-                val merged = Ai4sClient.mergeSetCookieHeaders(rawCookie, emptyList())
-                val currentUrl = webViewRef?.url.orEmpty()
-                val onWebVpn = currentUrl.contains("webvpn.hfut.edu.cn") && !currentUrl.contains("/login")
-                if (merged != lastProbedCookie || onWebVpn) {
-                    lastProbedCookie = merged
-                    val probe = Ai4sClient.probeSession(upstreamUrl, merged)
-                    if (probe.alive) {
-                        val finalCookie = probe.refreshedCookieHeader ?: merged
-                        onLoginSuccess(finalCookie)
-                        break
+            if (!forceFirstCheck || lastProbeAtMs > 0L) {
+                delay(900)
+            }
+            val pageUrlNow = currentPageUrl
+            val onLoggedInPage = isWebVpnLoggedInUrl(pageUrlNow)
+            val merged = collectWebVpnCookie(upstreamUrl, pageUrlNow)
+            val hasTicket = merged.contains(AppConstants.TICKET_COOKIE_NAME)
+            hasTicketDetected = hasTicket
+
+            if (!hasTicket) {
+                if (onLoggedInPage) {
+                    statusTip = "页面已跳转，正在等待 WebVPN 写入票据…"
+                }
+                if (forceFirstCheck && lastProbeAtMs == 0L) {
+                    lastProbeAtMs = System.currentTimeMillis()
+                    lastProbeDiagnostic = "暂未检测到登录票据，请先完成 CAS 认证"
+                }
+                continue
+            }
+
+            val now = System.currentTimeMillis()
+            val cookieChanged = merged != lastProbedCookie
+            val dueForRecheck = (onLoggedInPage || forceFirstCheck) && (now - lastProbeAtMs >= 1800L)
+
+            if (cookieChanged || dueForRecheck || (forceFirstCheck && lastProbeAtMs == 0L)) {
+                lastProbedCookie = merged
+                lastProbeAtMs = now
+                if (onLoggedInPage) {
+                    statusTip = "已检测到登录票据，正在验证连接…"
+                }
+                val probe = Ai4sClient.probeSession(upstreamUrl, merged)
+                if (probe.alive) {
+                    val finalCookie = probe.refreshedCookieHeader ?: merged
+                    lastProbeDiagnostic = null
+                    statusTip = "验证通过，正在返回…"
+                    currentOnLoginSuccess(finalCookie)
+                    break
+                } else {
+                    val diag = probe.error ?: if (probe.statusCode in 301..308) {
+                        "认证跳转中（HTTP ${probe.statusCode}），请完成登录"
+                    } else if (probe.statusCode > 0) {
+                        "会话尚未就绪（HTTP ${probe.statusCode}）"
+                    } else {
+                        null
+                    }
+                    if (onLoggedInPage || forceFirstCheck) {
+                        lastProbeDiagnostic = diag
+                        if (diag != null) {
+                            statusTip = diag
+                        }
                     }
                 }
             }
@@ -102,77 +168,234 @@ fun WebVpnScreen(
                         Text(
                             text = if (isLoginMode) "登录合工大 WebVPN" else "合工大 AI4S 科研平台",
                             fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(text = statusTip, fontSize = 11.5.sp)
+                        Text(
+                            text = statusTip,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
-            }
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .weight(1f),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        configureWebView(this)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean = false
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                isLoading = false
-                                val u = url.orEmpty().lowercase()
-                                if (isLoginMode &&
-                                    savedUsername.isNotBlank() &&
-                                    savedPassword.isNotBlank() &&
-                                    u.contains("hfut.edu.cn") &&
-                                    (u.contains("cas.") || u.contains("login"))
-                                ) {
-                                    view?.evaluateJavascript(
-                                        buildPrefillJs(savedUsername, savedPassword),
-                                        null
-                                    )
-                                }
-                            }
+                },
+                actions = {
+                    if (isLoginMode) {
+                        TextButton(onClick = { manualVerifySeq += 1 }) {
+                            Text("立即验证", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        loadUrl(targetUrl)
+                    } else {
+                        TextButton(onClick = { webViewRef?.reload() }) {
+                            Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             )
         }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isLoading && loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                    )
+                } else if (isLoading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                    )
+                }
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            webViewRef = this
+                            configureWebView(this, isPlatformPage = !isLoginMode)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                    isLoading = newProgress < 100
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean = false
+
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: Bitmap?
+                                ) {
+                                    super.onPageStarted(view, url, favicon)
+                                    isLoading = true
+                                    if (!url.isNullOrBlank()) {
+                                        currentPageUrl = url
+                                    }
+                                }
+
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView?,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    if (!url.isNullOrBlank()) {
+                                        currentPageUrl = url
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        statusTip = "页面加载出错：${error?.description ?: "请检查网络"}"
+                                    }
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    isLoading = false
+                                    if (!url.isNullOrBlank()) {
+                                        currentPageUrl = url
+                                    }
+                                    val u = url.orEmpty().lowercase()
+                                    if (isLoginMode &&
+                                        savedUsername.isNotBlank() &&
+                                        savedPassword.isNotBlank() &&
+                                        u.contains("hfut.edu.cn") &&
+                                        (u.contains("cas.") || u.contains("login"))
+                                    ) {
+                                        view?.evaluateJavascript(
+                                            buildPrefillJs(savedUsername, savedPassword),
+                                            null
+                                        )
+                                    }
+                                }
+                            }
+                            loadUrl(targetUrl)
+                        }
+                    }
+                )
+            }
+
+            // Friendly status pill after CAS redirects back to WebVPN so user never stares at a blank SPA
+            if (isLoginMode && (looksLoggedInOnWebVpn || lastProbeDiagnostic != null)) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (lastProbeDiagnostic == null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.2.dp
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = lastProbeDiagnostic
+                                    ?: if (hasTicketDetected) "已登录 WebVPN，正在验证并返回…"
+                                    else "认证跳转中，正在等待会话票据…",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (lastProbeDiagnostic != null) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "可点右上角「立即验证」重试",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (lastProbeDiagnostic != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            TextButton(onClick = { manualVerifySeq += 1 }) {
+                                Text("重试", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
+private fun isWebVpnLoggedInUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains("webvpn.hfut.edu.cn") &&
+        !lower.contains("/login") &&
+        !lower.contains("cas.hfut.edu.cn")
+}
+
+private fun collectWebVpnCookie(upstreamUrl: String, currentPageUrl: String): String {
+    val cm = CookieManager.getInstance()
+    cm.flush()
+    val origin = AppConstants.WEBVPN_ORIGIN
+    val originSlash = "$origin/"
+    return Ai4sClient.mergeCookieStrings(
+        cm.getCookie(origin),
+        cm.getCookie(originSlash),
+        cm.getCookie(upstreamUrl),
+        cm.getCookie("${upstreamUrl.trimEnd('/')}/"),
+        currentPageUrl.takeIf { it.startsWith("https://webvpn.hfut.edu.cn") }?.let { cm.getCookie(it) }
+    )
+}
+
 @SuppressLint("SetJavaScriptEnabled")
-private fun configureWebView(webView: WebView) {
+private fun configureWebView(webView: WebView, isPlatformPage: Boolean) {
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
-        databaseEnabled = true
+        javaScriptCanOpenWindowsAutomatically = true
+        setSupportMultipleWindows(false)
         useWideViewPort = true
         loadWithOverviewMode = true
+        setSupportZoom(true)
+        builtInZoomControls = true
+        displayZoomControls = false
+        cacheMode = WebSettings.LOAD_DEFAULT
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+        // Strip "; wv" so WrdVPN & the AI4S SPA treat WebView as standard Chrome
+        val defaultUa = userAgentString.orEmpty().replace("; wv", "")
+        userAgentString = if (isPlatformPage) {
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        } else {
+            defaultUa
+        }
     }
 }
 
