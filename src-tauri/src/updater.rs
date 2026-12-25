@@ -2,8 +2,8 @@ use crate::state::APP_VERSION;
 use serde::Serialize;
 
 pub const PRIMARY_MANIFEST_URL: &str = "https://learningos2026.xyz/ai4s/latest.json";
-pub const FALLBACK_GITHUB_RELEASE_API: &str =
-    "https://api.github.com/repos/Sunshineboy06/ai4s-helper/releases/latest";
+pub const FALLBACK_GITHUB_RELEASES_API: &str =
+    "https://api.github.com/repos/Sunshineboy06/ai4s-helper/releases?per_page=15";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {
@@ -116,7 +116,7 @@ async fn fetch_from_manifest(
 
 async fn fetch_from_github_release(client: &reqwest::Client) -> Result<UpdateCheckResult, String> {
     let resp = client
-        .get(FALLBACK_GITHUB_RELEASE_API)
+        .get(FALLBACK_GITHUB_RELEASES_API)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "hfut-ai4s-helper")
         .timeout(std::time::Duration::from_secs(6))
@@ -135,17 +135,62 @@ async fn fetch_from_github_release(client: &reqwest::Client) -> Result<UpdateChe
     let val: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("解析发布信息失败: {e}"))?;
 
-    let tag = val
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "发布信息缺少 tag_name".to_string())?;
-    let latest_version = normalize_version(tag);
-    let release_page = val
+    let releases = val
+        .as_array()
+        .ok_or_else(|| "发布列表格式异常".to_string())?;
+
+    let mut best: Option<(&serde_json::Value, String, (u64, u64, u64), bool)> = None;
+    for rel in releases {
+        if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false)
+            || rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(tag) = rel.get("tag_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(ver_str) = normalize_desktop_tag_version(tag) else {
+            continue;
+        };
+        let Some(semver) = parse_semver(&ver_str) else {
+            continue;
+        };
+        let has_desktop_asset = rel
+            .get("assets")
+            .and_then(|a| a.as_array())
+            .is_some_and(|assets| {
+                assets.iter().any(|asset| {
+                    let name = asset
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    name.ends_with(".exe") || name.ends_with(".dmg")
+                })
+            });
+        if !has_desktop_asset {
+            continue;
+        }
+        let is_prefixed_desktop = tag.trim().to_ascii_lowercase().starts_with("desktop-v");
+        let replace = match &best {
+            None => true,
+            Some((_, _, best_semver, best_prefixed)) => {
+                semver > *best_semver || (semver == *best_semver && is_prefixed_desktop && !*best_prefixed)
+            }
+        };
+        if replace {
+            best = Some((rel, ver_str, semver, is_prefixed_desktop));
+        }
+    }
+
+    let (chosen, latest_version, _, _) =
+        best.ok_or_else(|| "暂未找到桌面端正式发布版本".to_string())?;
+    let release_page = chosen
         .get("html_url")
         .and_then(|v| v.as_str())
         .unwrap_or("https://github.com/Sunshineboy06/ai4s-helper/releases")
         .to_string();
-    let notes = val
+    let notes = chosen
         .get("body")
         .and_then(|v| v.as_str())
         .unwrap_or("")
@@ -155,14 +200,14 @@ async fn fetch_from_github_release(client: &reqwest::Client) -> Result<UpdateChe
         .join(" ")
         .trim()
         .to_string();
-    let pub_date = val
+    let pub_date = chosen
         .get("published_at")
         .and_then(|v| v.as_str())
         .map(|s| s.chars().take(10).collect::<String>());
 
     let (plat_key, plat_label) = current_platform_key();
     let mut download_url = release_page.clone();
-    if let Some(assets) = val.get("assets").and_then(|a| a.as_array()) {
+    if let Some(assets) = chosen.get("assets").and_then(|a| a.as_array()) {
         for asset in assets {
             let name = asset
                 .get("name")
@@ -227,6 +272,28 @@ fn normalize_version(v: &str) -> String {
     v.trim().trim_start_matches(['v', 'V']).to_string()
 }
 
+/// Accepts desktop release tags (`desktop-v1.2.5` or legacy `v1.2.5`), rejecting `android-v*`.
+fn normalize_desktop_tag_version(tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("android-") {
+        return None;
+    }
+    if let Some(rest) = lower.strip_prefix("desktop-v") {
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(trimmed[9..].to_string());
+    }
+    if let Some(rest) = lower.strip_prefix('v') {
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(trimmed[1..].to_string());
+    }
+    None
+}
+
 pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
     let clean = normalize_version(v);
     let core = clean.split('-').next()?;
@@ -255,5 +322,19 @@ mod tests {
         assert!(is_newer_version("2.0.0", "1.99.99"));
         assert!(!is_newer_version("1.1.0", "1.1.0"));
         assert!(!is_newer_version("1.0.9", "1.1.0"));
+    }
+
+    #[test]
+    fn desktop_tag_filter_ignores_android_releases() {
+        assert_eq!(
+            normalize_desktop_tag_version("desktop-v1.3.0").as_deref(),
+            Some("1.3.0")
+        );
+        assert_eq!(
+            normalize_desktop_tag_version("v1.2.4").as_deref(),
+            Some("1.2.4")
+        );
+        assert_eq!(normalize_desktop_tag_version("android-v1.2.5"), None);
+        assert_eq!(normalize_desktop_tag_version("android-v2.0.0"), None);
     }
 }
