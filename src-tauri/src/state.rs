@@ -3,7 +3,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{oneshot, RwLock};
 
@@ -712,7 +712,29 @@ impl SharedState {
         }
         let json = serde_json::to_string_pretty(&to_disk)
             .map_err(|e| format!("序列化配置失败: {e}"))?;
-        fs::write(&path, json).map_err(|e| format!("写入配置失败: {e}"))
+        write_config_file(&path, json.as_bytes()).map_err(|e| format!("写入配置失败: {e}"))
+    }
+}
+
+/// Replace the config in one step and keep the previous good copy as
+/// `config.json.bak`. A crash, full disk or killed process must never leave a
+/// half-written file as the only copy of the user's settings and credentials.
+fn write_config_file(path: &Path, json: &[u8]) -> std::io::Result<()> {
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json)?;
+    if path.exists() {
+        let _ = fs::copy(path, path.with_extension("json.bak"));
+    }
+    match fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        // The destination can be held open by editors, sync or antivirus
+        // tools without share-delete. Fall back to the historical direct
+        // write so a new setting is still saved.
+        Err(_) => {
+            let result = fs::write(path, json);
+            let _ = fs::remove_file(&tmp_path);
+            result
+        }
     }
 }
 
@@ -736,6 +758,17 @@ fn resolve_runtime_dir(fallback_dir: PathBuf) -> PathBuf {
 }
 
 fn load_config(path: &PathBuf) -> AppConfig {
+    let config = parse_config_file(path)
+        .or_else(|| parse_config_file(&path.with_extension("json.bak")));
+    if config.is_none() && path.exists() {
+        // Keep the unreadable file beside the config instead of letting the
+        // next save replace it with defaults.
+        let _ = fs::copy(path, path.with_extension("json.corrupt"));
+    }
+    config.unwrap_or_default()
+}
+
+fn parse_config_file(path: &Path) -> Option<AppConfig> {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
@@ -762,7 +795,6 @@ fn load_config(path: &PathBuf) -> AppConfig {
                 .filter(|v| !v.is_empty());
             cfg
         })
-        .unwrap_or_default()
 }
 
 pub fn now_hms() -> String {
@@ -770,10 +802,15 @@ pub fn now_hms() -> String {
 }
 
 fn mask_secret(secret: &str) -> String {
-    if secret.len() <= 10 {
-        return "••••".to_string();
+    // Slice on char boundaries only: a stray multi-byte character must not
+    // abort the process (release builds use panic = "abort").
+    match (
+        secret.get(..6),
+        secret.get(secret.len().saturating_sub(4)..),
+    ) {
+        (Some(head), Some(tail)) if secret.len() > 10 => format!("{head}••••{tail}"),
+        _ => "••••".to_string(),
     }
-    format!("{}••••{}", &secret[..6], &secret[secret.len() - 4..])
 }
 
 fn mask_username(user: &str) -> String {
@@ -821,5 +858,52 @@ mod session_tests {
         assert!(!state.apply_session(1, Some(cookies), &headers).await);
         assert!(state.session_request().await.is_none());
         let _ = std::fs::remove_dir(dir);
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn damaged_config_falls_back_to_last_good_copy() {
+        let dir = std::env::temp_dir().join(format!("hfut-config-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let body = |port: u16| {
+            format!(r#"{{"port":{port},"upstream_url":"https://example.invalid"}}"#)
+        };
+
+        write_config_file(&path, body(8790).as_bytes()).unwrap();
+        assert_eq!(load_config(&path).port, 8790);
+
+        // The second save moves the first copy into the backup.
+        write_config_file(&path, body(8791).as_bytes()).unwrap();
+        assert_eq!(load_config(&path).port, 8791);
+        assert!(!dir.join("config.json.tmp").exists());
+
+        // A truncated main file no longer erases the saved settings.
+        fs::write(&path, r#"{"port":87"#).unwrap();
+        let config = load_config(&path);
+        assert_eq!(config.port, 8790);
+        assert_eq!(config.upstream_url, "https://example.invalid");
+
+        // With nothing readable left, fall back to defaults but keep the file.
+        fs::write(dir.join("config.json.bak"), "not json").unwrap();
+        assert_eq!(load_config(&path).port, DEFAULT_PORT);
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json.corrupt")).unwrap(),
+            r#"{"port":87"#
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn secret_masking_keeps_ascii_output_and_never_panics() {
+        assert_eq!(mask_secret("sk-abcdefghijklmnop"), "sk-abc••••mnop");
+        assert_eq!(mask_secret("short"), "••••");
+        assert_eq!(mask_secret("密码密码密码密码密码"), "••••");
     }
 }
