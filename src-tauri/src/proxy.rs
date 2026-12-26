@@ -558,8 +558,25 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
 
     // Only treat 3xx redirect or 200 HTML login page as WebVPN session expiration;
     // do NOT falsely expire the user's session on transient 502/503/504 gateway HTML error pages.
-    let is_session_expired = matches!(status_u16, 301 | 302 | 303 | 307 | 308)
-        || (matches!(status_u16, 200 | 401 | 403) && content_type.contains("text/html"));
+    let is_redirect = matches!(status_u16, 301 | 302 | 303 | 307 | 308);
+    let is_html_page = matches!(status_u16, 200 | 401 | 403) && content_type.contains("text/html");
+    // An HTML 200/401/403 can also be a WebVPN firewall block page while the
+    // session is still valid. Unless the session is already marked expired,
+    // ask once more before logging the user out over a single blocked request.
+    let already_expired = is_html_page
+        && matches!(
+            ctx.state.inner.read().await.session_state,
+            SessionState::Expired
+        );
+    let confirmed_dead = if is_html_page && !already_expired {
+        matches!(
+            probe_session_with_cookie(&ctx.state.http_client, &upstream_base, &cookie_header).await,
+            Ok((false, _))
+        )
+    } else {
+        false
+    };
+    let is_session_expired = session_is_expired(is_redirect, is_html_page, already_expired, confirmed_dead);
 
     if is_session_expired {
         ctx.state.mark_expired(epoch).await;
@@ -581,23 +598,32 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         );
     }
 
-    // Transient 5xx HTML page from WebVPN/upstream: convert to clean JSON error without killing session
+    // HTML error pages from WebVPN/upstream: convert to clean JSON error without killing session
     if status_u16 >= 400 && content_type.contains("text/html") {
         let elapsed = started.elapsed().as_millis() as u64;
-        ctx.state
-            .push_log(
-                method.as_str(),
-                &display_path,
-                status_u16,
-                elapsed,
-                "上游网关繁忙，请稍后重试",
+        // An HTML 401/403 that passed the session check above is a firewall or
+        // gateway page, not a logout; say so instead of blaming a busy gateway.
+        let (note, code, message) = if is_html_page {
+            (
+                "上游返回网页拦截（会话仍有效）",
+                "upstream_html_page",
+                format!("上游返回了网页而不是接口数据（HTTP {status_u16}），WebVPN 会话仍然有效。可能是学校 Web 防火墙拦截了这段请求内容，请调整提示词或请求体后重试。"),
             )
+        } else {
+            (
+                "上游网关繁忙，请稍后重试",
+                "upstream_gateway_busy",
+                format!("学校 WebVPN 或模型网关临时繁忙（HTTP {status_u16}），请稍后重试。"),
+            )
+        };
+        ctx.state
+            .push_log(method.as_str(), &display_path, status_u16, elapsed, note)
             .await;
         emit_status(&ctx.app, &ctx.state).await;
         return json_error(
             StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY),
-            &format!("学校 WebVPN 或模型网关临时繁忙（HTTP {status_u16}），请稍后重试。"),
-            "upstream_gateway_busy",
+            &message,
+            code,
         );
     }
 
@@ -2299,6 +2325,28 @@ fn session_probe_distinguishes_gateway_errors_from_login() {
         assert!(classify_probe(status, "application/json").is_err());
     }
     assert!(classify_probe(200, "text/plain").is_err());
+}
+
+#[test]
+fn html_page_only_expires_session_once_confirmed() {
+    assert!(session_is_expired(true, false, false, false));
+    assert!(!session_is_expired(false, false, true, true));
+    // A firewall block page with a live, or merely unverified, session.
+    assert!(!session_is_expired(false, true, false, false));
+    assert!(session_is_expired(false, true, false, true));
+    assert!(session_is_expired(false, true, true, false));
+}
+
+/// An HTML page is only trusted as a logout signal once the session is known
+/// to be gone: a redirect proves it, and an HTML 200/401/403 must be confirmed
+/// by a second request (or follow an earlier confirmed expiry).
+fn session_is_expired(
+    redirect: bool,
+    html_page: bool,
+    already_expired: bool,
+    confirmed_dead: bool,
+) -> bool {
+    redirect || (html_page && (already_expired || confirmed_dead))
 }
 
 fn should_forward_request_header(lower: &str) -> bool {
