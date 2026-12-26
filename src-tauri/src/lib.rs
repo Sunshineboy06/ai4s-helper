@@ -1073,6 +1073,8 @@ fn start_keepalive_loop(app: AppHandle, state: SharedState) {
         loop {
             // Keep WebVPN session fresh every 3 minutes to avoid idle timeout drops
             tokio::time::sleep(std::time::Duration::from_secs(3 * 60)).await;
+            // The captcha model is only needed during a login; drop it once idle.
+            crate::ocr::release_if_idle(crate::ocr::ENGINE_IDLE_LIMIT);
             let should_check = {
                 let guard = state.inner.read().await;
                 guard.session_state == SessionState::Connected

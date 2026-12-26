@@ -8,7 +8,8 @@
 //! Inference is pure Rust (tract), so recognition works fully offline.
 
 use std::io::{Cursor, Read};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tract_onnx::prelude::*;
 
 const MODEL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.z"));
@@ -47,7 +48,12 @@ struct Engine {
     charset: Vec<String>,
 }
 
-static ENGINE: OnceLock<Result<Mutex<Engine>, String>> = OnceLock::new();
+/// The loaded model with the time of its last use, or `None` after an idle sweep.
+static ENGINE: Mutex<Option<(Engine, Instant)>> = Mutex::new(None);
+
+/// OCR only runs while a WebVPN login is in progress. Once the model has been
+/// idle this long its weights are dropped instead of staying resident all day.
+pub const ENGINE_IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone)]
 pub struct OcrResult {
@@ -55,7 +61,7 @@ pub struct OcrResult {
     pub confidence: f64,
 }
 
-fn init_engine() -> Result<Mutex<Engine>, String> {
+fn init_engine() -> Result<Engine, String> {
     let parsed: serde_json::Value =
         serde_json::from_str(CHARSET_JSON).map_err(|e| format!("OCR 字符集解析失败: {e}"))?;
     let charset: Vec<String> = parsed
@@ -81,14 +87,22 @@ fn init_engine() -> Result<Mutex<Engine>, String> {
         .into_runnable()
         .map_err(|e| format!("加载 OCR 模型失败: {e}"))?;
 
-    Ok(Mutex::new(Engine { model, charset }))
+    Ok(Engine { model, charset })
 }
 
-fn engine() -> Result<&'static Mutex<Engine>, String> {
-    match ENGINE.get_or_init(init_engine) {
-        Ok(engine) => Ok(engine),
-        Err(err) => Err(err.clone()),
-    }
+/// Free the resident model when it has been idle for at least `limit`.
+/// Returns true only when a model was dropped; an in-flight recognition
+/// keeps it loaded and is simply revisited by the next sweep.
+pub fn release_if_idle(limit: Duration) -> bool {
+    let mut slot = match ENGINE.try_lock() {
+        Ok(slot) => slot,
+        Err(_) => return false,
+    };
+    let idle = match slot.as_ref() {
+        Some((_, last_used)) => last_used.elapsed() >= limit,
+        None => false,
+    };
+    idle && slot.take().is_some()
 }
 
 fn preprocess(bytes: &[u8]) -> Result<ndarray::Array4<f32>, String> {
@@ -233,8 +247,17 @@ fn is_valid_captcha(text: &str) -> bool {
 /// Recognise a JPEG/PNG captcha image and return the 4-character code.
 pub fn recognize(image_bytes: &[u8]) -> Result<OcrResult, String> {
     let tensor = preprocess(image_bytes)?;
-    let engine = engine()?;
-    let guard = engine.lock().map_err(|_| "OCR 引擎锁异常".to_string())?;
+    let mut slot = ENGINE.lock().map_err(|_| "OCR 引擎锁异常".to_string())?;
+    if slot.is_none() {
+        let engine = init_engine()?;
+        *slot = Some((engine, Instant::now()));
+    }
+    // `slot` is populated either just above or by an earlier recognition.
+    let (guard, last_used) = match slot.as_mut() {
+        Some(engine) => engine,
+        None => return Err("OCR 引擎未初始化".to_string()),
+    };
+    *last_used = Instant::now();
 
     let outputs = guard
         .model
@@ -271,6 +294,13 @@ pub fn recognize(image_bytes: &[u8]) -> Result<OcrResult, String> {
 mod tests {
     use super::*;
 
+    /// Both tests share one global engine, so they must not interleave.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn lock_serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn packed_model_is_byte_identical() {
         assert_eq!(unpack_model().unwrap().as_slice(), include_bytes!("../models/captcha/kaptcha.onnx").as_slice());
@@ -278,6 +308,7 @@ mod tests {
 
     #[test]
     fn recognises_bundled_examples() {
+        let _serial = lock_serial();
         let examples: [(&str, &[u8]); 4] = [
             ("p854", include_bytes!("../tests/fixtures/captcha_p854.jpg")),
             ("dg2c", include_bytes!("../tests/fixtures/captcha_dg2c.jpg")),
@@ -289,5 +320,16 @@ mod tests {
             assert_eq!(result.text, expected);
             assert!(result.confidence > 0.5);
         }
+    }
+
+    #[test]
+    fn idle_engine_is_released_and_reloads() {
+        let _serial = lock_serial();
+        let sample = include_bytes!("../tests/fixtures/captcha_p854.jpg");
+        assert_eq!(recognize(sample).expect("recognize").text, "p854");
+        assert!(!release_if_idle(Duration::from_secs(3600)));
+        assert!(release_if_idle(Duration::ZERO));
+        assert!(!release_if_idle(Duration::ZERO));
+        assert_eq!(recognize(sample).expect("recognize after release").text, "p854");
     }
 }
