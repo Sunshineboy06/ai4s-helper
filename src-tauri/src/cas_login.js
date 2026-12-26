@@ -9,6 +9,10 @@
       (host.startsWith('cas.') || path.includes('login') || path.includes('cas'));
     if (!isHfutLogin) return;
 
+    // WebVPN replaces fetch after document initialization. Keep local requests
+    // out of its URL rewriting, including the fetch made inside Tauri invoke.
+    const originalFetch = window.fetch;
+    const localFetch = originalFetch.bind(window);
     const SAVED_USER = __USER_JSON__;
     const SAVED_PASS = __PASS_JSON__;
     const CAPTURE_ENABLED = __CAPTURE_FLAG__;
@@ -22,7 +26,7 @@
     const AUTO_KEY = 'hfut_ai4s_auto_' + CAPTURE_NONCE;
     const PAUSE_KEY = 'hfut_ai4s_paused_' + CAPTURE_NONCE;
     const REDIRECT_KEY = 'hfut_ai4s_cas_redirected_' + CAPTURE_NONCE;
-    const MAX_OCR_ATTEMPTS = 3;
+    const MAX_OCR_ATTEMPTS = 3; // Local recognition only. Never retry a submission.
     const nativeSetter = Object.getOwnPropertyDescriptor(
       window.HTMLInputElement.prototype,
       'value'
@@ -55,10 +59,10 @@
       return Number.isFinite(n) ? n : 0;
     }
 
-    function bumpAttempt() {
-      const next = getAttempts() + 1;
-      storageSet(AUTO_KEY, next);
-      return next;
+    function reserveSubmission() {
+      if (getAttempts() > 0) return false;
+      storageSet(AUTO_KEY, 1);
+      return getAttempts() === 1;
     }
 
     function wait(ms) {
@@ -81,14 +85,25 @@
     }
 
     function tauriInvoke(cmd, args) {
+      const pageFetch = window.fetch;
       try {
+        // Tauri starts its request synchronously. Restore the page function
+        // before returning the promise, even if invoke throws.
+        if (pageFetch !== originalFetch) {
+          window.fetch = originalFetch;
+          if (window.fetch !== originalFetch) return null;
+        }
         const core = window.__TAURI__ && window.__TAURI__.core;
         if (core && typeof core.invoke === 'function') return core.invoke(cmd, args);
         const internals = window.__TAURI_INTERNALS__;
         if (internals && typeof internals.invoke === 'function') {
           return internals.invoke(cmd, args);
         }
-      } catch (_) {}
+      } catch (_) {
+        return null;
+      } finally {
+        if (pageFetch !== originalFetch) window.fetch = pageFetch;
+      }
       return null;
     }
 
@@ -206,7 +221,7 @@
       }
       const body = JSON.stringify({ nonce: CAPTURE_NONCE, username: u, password: p });
       try {
-        fetch(CAPTURE_URL, {
+        localFetch(CAPTURE_URL, {
           method: 'POST',
           mode: 'cors',
           keepalive: true,
@@ -228,7 +243,7 @@
         return;
       }
       try {
-        fetch(REPORT_URL, {
+        localFetch(REPORT_URL, {
           method: 'POST',
           mode: 'cors',
           keepalive: true,
@@ -247,7 +262,7 @@
       pauseAuto();
       const messages = {
         credentials: '自动登录未完成：保存的学号或密码可能已变更，请在下方手动登录。',
-        max_attempts: '自动识别验证码未成功，请手动输入验证码完成登录。',
+        max_attempts: '本次已尝试自动登录，请手动完成后续验证。',
         captcha_missing: '未能获取验证码图片，请手动完成登录。',
         ocr_failed: '验证码识别失败，请手动输入验证码完成登录。',
         sms: '学校要求短信验证码，请手动完成登录。',
@@ -307,6 +322,9 @@
     function attachCaptureListeners() {
       if (!CAPTURE_ENABLED || listenersAttached) return;
       listenersAttached = true;
+      // A manual submission takes priority even while OCR is still pending.
+      const markSubmitted = () => storageSet(AUTO_KEY, 1);
+      document.addEventListener('submit', markSubmitted, true);
       document.addEventListener('submit', reportCredentials, true);
       document.addEventListener(
         'click',
@@ -317,14 +335,20 @@
                   'button, input[type="submit"], input[type="button"], a'
                 )
               : null;
-          if (btn) reportCredentials();
+          if (btn) {
+            if (btn.matches('#sb2, input[type="submit"], button[type="submit"]')) markSubmitted();
+            reportCredentials();
+          }
         },
         true
       );
       document.addEventListener(
         'keydown',
         (event) => {
-          if (event.key === 'Enter') reportCredentials();
+          if (event.key === 'Enter') {
+            markSubmitted();
+            reportCredentials();
+          }
         },
         true
       );
@@ -391,7 +415,7 @@
       }
       const text = data.text.trim().toLowerCase();
       const confidence = Number(data.confidence) || 0;
-      lastOcrInfo = source + ': ' + text + ' / ' + confidence.toFixed(2);
+      lastOcrInfo = source + ': 长度 ' + text.length + '，置信度 ' + confidence.toFixed(2);
       if (!/^[a-z0-9]{4}$/.test(text)) return null;
       if (confidence < 0.5) return null;
       return text;
@@ -434,8 +458,9 @@
           lastOcrInfo = 'ipc: ' + String(err);
         }
       }
+      const ipcInfo = lastOcrInfo || 'ipc: 调用接口不可用';
       try {
-        const response = await fetch(OCR_URL, {
+        const response = await localFetch(OCR_URL, {
           method: 'POST',
           mode: 'cors',
           headers: { 'Content-Type': 'text/plain' },
@@ -450,6 +475,8 @@
       } catch (err) {
         lastOcrInfo = 'http: ' + String(err);
         return null;
+      } finally {
+        lastOcrInfo = ipcInfo + '；' + lastOcrInfo;
       }
     }
 
@@ -458,18 +485,8 @@
         document.getElementById('sb2') ||
         document.querySelector('input.button-submit:not(.display-none)') ||
         document.querySelector('input[type="submit"]');
-      if (btn) {
-        btn.click();
-      } else {
-        const form = document.getElementById('fm1');
-        if (!form) return 'no_form';
-        try {
-          if (typeof window.formSubmit === 'function') window.formSubmit();
-          form.submit();
-        } catch (_) {
-          return 'no_form';
-        }
-      }
+      if (!btn || btn.disabled || !reserveSubmission()) return 'no_form';
+      btn.click();
       // If the page starts navigating, this document is replaced and this
       // function never returns. Otherwise look for server/AJAX error messages.
       for (let i = 0; i < 30; i++) {
@@ -513,7 +530,7 @@
       const startupError = errorText();
       if (startupError) {
         if (isCaptchaError(startupError)) {
-          if (getAttempts() >= MAX_OCR_ATTEMPTS) {
+          if (getAttempts() > 0) {
             handOver('max_attempts');
             return true;
           }
@@ -525,7 +542,7 @@
           return true;
         }
       }
-      if (getAttempts() >= MAX_OCR_ATTEMPTS) {
+      if (getAttempts() > 0) {
         handOver('max_attempts');
         return true;
       }
@@ -550,11 +567,12 @@
           return true;
         }
 
-        const captchaInput = findCaptchaInput();
+        let captchaInput = findCaptchaInput();
         let captchaRequired = !!(captchaInput && isVisible(captchaInput));
         if (!captchaRequired) {
           // The site's init AJAX may still be toggling the captcha block.
           await waitFor(() => captchaVisible() || smsVisible(), 5000, 200);
+          captchaInput = findCaptchaInput();
           captchaRequired = captchaVisible();
         }
         if (smsVisible()) {
@@ -573,26 +591,38 @@
             await wait(200);
             continue;
           }
+          const src = img.currentSrc || img.src;
           const code = await solveCaptcha(img);
+          if (getAttempts() > 0) {
+            handOver('max_attempts');
+            return true;
+          }
+          if (img !== findCaptchaImg() || src !== (img.currentSrc || img.src) ||
+              captchaInput !== findCaptchaInput() || !captchaInput || captchaInput.disabled) {
+            handOver('captcha_missing');
+            return true;
+          }
           if (!code) {
             needRefresh = true;
             await wait(200);
             continue;
           }
           fillInput(captchaInput, code, true);
+          if (captchaInput.value !== code) {
+            handOver('captcha_missing');
+            return true;
+          }
         }
 
-        if (getAttempts() >= MAX_OCR_ATTEMPTS) {
+        if (getAttempts() > 0) {
           handOver('max_attempts');
           return true;
         }
         clearErrors();
-        bumpAttempt();
         const outcome = await clickLoginAndWait();
         if (outcome === 'captcha_error') {
-          needRefresh = true;
-          await wait(200);
-          continue;
+          handOver('max_attempts');
+          return true;
         }
         if (outcome === 'credential_error') {
           handOver('credentials');

@@ -76,6 +76,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test login helper offline
+        run: node --test src-tauri/tests/cas_login.test.cjs
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
