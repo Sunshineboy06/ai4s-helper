@@ -265,7 +265,10 @@ const KEY_PLACEHOLDER = "粘贴你的sk密钥";
 
 let currentSnapshot = null;
 let editingApiKey = false;
-let pendingUpdateUrl = "";
+let pendingUpdate = null;
+let downloadedUpdate = null;
+let updatePhase = "idle";
+let updateProgress = 0;
 let selectedGuideModel = "";
 let availableGuideModels = [...PLATFORM_MODELS];
 let verifiedModelsSet = new Set();
@@ -1323,14 +1326,94 @@ async function openExternal(url) {
 
 function showUpdateBanner(info) {
   if (!info || !info.has_update) return;
-  pendingUpdateUrl = info.download_url || info.release_page || LEARNING_OS_HFUT_URL;
+  if (!pendingUpdate || pendingUpdate.latest_version !== info.latest_version) {
+    pendingUpdate = info;
+    downloadedUpdate = null;
+    updatePhase = "idle";
+    updateProgress = 0;
+  } else {
+    pendingUpdate = info;
+  }
   el.updateTitle.textContent = `有新版本 v${info.latest_version}（当前 v${info.current_version}）`;
-  el.updateNotes.textContent = info.notes || "点右侧即可下载最新安装包。";
+  renderUpdateBannerState();
   el.updateBanner.hidden = false;
 }
 
-el.updateDownloadBtn.addEventListener("click", () => {
-  if (pendingUpdateUrl) openExternal(pendingUpdateUrl);
+function renderUpdateBannerState() {
+  if (!pendingUpdate) return;
+  const btn = el.updateDownloadBtn;
+  if (updatePhase === "downloading") {
+    btn.disabled = true;
+    btn.textContent = updateProgress > 0 ? `下载中 ${updateProgress}%` : "下载中…";
+    el.updateNotes.textContent = `正在下载 v${pendingUpdate.latest_version} 安装包，请稍候…`;
+    return;
+  }
+  if (updatePhase === "ready" && downloadedUpdate) {
+    btn.disabled = false;
+    btn.textContent = "安装并重启";
+    const sizeMb = (downloadedUpdate.size / 1024 / 1024).toFixed(1);
+    el.updateNotes.textContent = `v${pendingUpdate.latest_version} 已下载完成（${sizeMb} MB），点击后将自动安装并重启助手。`;
+    return;
+  }
+  if (updatePhase === "installing") {
+    btn.disabled = true;
+    btn.textContent = "正在安装…";
+    el.updateNotes.textContent = "正在替换程序并重启助手，请稍候…";
+    return;
+  }
+  btn.disabled = false;
+  btn.textContent = "下载新版";
+  el.updateNotes.textContent = pendingUpdate.notes || "点右侧即可下载最新安装包。";
+}
+
+function isDirectUpdatePackage(url) {
+  return /\.(exe|dmg)(\?|#|$)/i.test(String(url || ""));
+}
+
+el.updateDownloadBtn.addEventListener("click", async () => {
+  if (!pendingUpdate) return;
+  if (updatePhase === "downloading" || updatePhase === "installing") return;
+
+  if (updatePhase === "ready" && downloadedUpdate) {
+    updatePhase = "installing";
+    renderUpdateBannerState();
+    try {
+      await invoke("install_update", { path: downloadedUpdate.path });
+    } catch (err) {
+      updatePhase = "ready";
+      renderUpdateBannerState();
+      alert("自动安装失败：" + String(err));
+    }
+    return;
+  }
+
+  const url = pendingUpdate.download_url || pendingUpdate.release_page;
+  if (!url) return;
+  if (!isDirectUpdatePackage(url)) {
+    // Manifest only has a release page: fall back to browser download.
+    openExternal(url);
+    return;
+  }
+
+  updatePhase = "downloading";
+  updateProgress = 0;
+  renderUpdateBannerState();
+  try {
+    const result = await invoke("download_update", {
+      url,
+      version: pendingUpdate.latest_version,
+    });
+    downloadedUpdate = result;
+    updatePhase = "ready";
+    renderUpdateBannerState();
+  } catch (err) {
+    updatePhase = "idle";
+    updateProgress = 0;
+    if (pendingUpdate) {
+      pendingUpdate.notes = "自动下载失败：" + String(err) + "，可点击按钮重试。";
+    }
+    renderUpdateBannerState();
+  }
 });
 
 el.dismissUpdateBtn.addEventListener("click", () => {
@@ -1683,6 +1766,18 @@ async function bootstrap() {
       });
       await tauriEvent.listen("update-available", (event) => {
         if (event.payload) showUpdateBanner(event.payload);
+      });
+      await tauriEvent.listen("update-download-progress", (event) => {
+        const payload = event.payload || {};
+        if (
+          updatePhase !== "downloading" ||
+          !pendingUpdate ||
+          payload.version !== pendingUpdate.latest_version
+        ) {
+          return;
+        }
+        updateProgress = Number(payload.percent) || 0;
+        renderUpdateBannerState();
       });
     }
   } catch (err) {

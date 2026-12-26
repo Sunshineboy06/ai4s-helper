@@ -10,6 +10,8 @@ fn main() {
                 "open_platform_window",
                 "open_external_url",
                 "check_update",
+                "download_update",
+                "install_update",
                 "create_desktop_shortcut",
                 "set_manual_cookie",
                 "check_session_now",

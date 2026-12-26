@@ -23,6 +23,10 @@
    - **Learning OS（校友推荐）**：支持自动发现本助手并同步配置，也可在 `设置 › AI › 自己填 API Key` 填入 `http://127.0.0.1:8787/v1`。
    - **其他客户端（Claude Code / Codex / WorkBuddy / DeepSeek Harness / Cherry Studio / Chatbox）**：填入 `http://127.0.0.1:8787/v1`（Claude Code 使用 `http://127.0.0.1:8787`）与自己的 `sk-` 密钥即可。
 
+## 自动更新
+
+发现新版本后点击「下载新版」，助手会在后台下载安装包并显示进度。下载完成后按钮变为「安装并重启」，点击后会自动替换当前程序并重新启动助手（Windows 便携版直接替换 exe；macOS 替换 .app 应用包）。
+
 > **macOS 首次打开提示**：由于开源个人分发未购买 Apple 商业开发者公证证书，macOS 首次打开若提示「无法验证开发者」或「已损坏」，在「应用程序」中拖入后于终端执行一次：
 > ```bash
 > xattr -cr "/Applications/合肥工业大学AI4S使用助手.app"

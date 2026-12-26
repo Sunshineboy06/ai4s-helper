@@ -1,5 +1,9 @@
 use crate::state::APP_VERSION;
+use futures_util::StreamExt;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 
 pub const PRIMARY_MANIFEST_URL: &str = "https://learningos2026.xyz/ai4s/latest.json";
 pub const FALLBACK_GITHUB_RELEASES_API: &str =
@@ -16,6 +20,372 @@ pub struct UpdateCheckResult {
     pub release_page: String,
     pub platform_label: String,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadedUpdate {
+    pub path: String,
+    pub version: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DownloadProgress {
+    version: String,
+    downloaded: u64,
+    total: u64,
+    percent: u8,
+}
+
+fn validate_update_url(url: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|_| "更新地址格式无效".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("更新地址必须使用 HTTPS".to_string());
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let allowed = host == "github.com"
+        || host.ends_with(".githubusercontent.com")
+        || host == "learningos2026.xyz"
+        || host.ends_with(".learningos2026.xyz")
+        || host == "cnb.cool"
+        || host.ends_with(".cnb.cool");
+    if !allowed {
+        return Err("更新地址不在允许的来源列表中".to_string());
+    }
+    Ok(parsed)
+}
+
+fn sanitize_version(version: &str) -> String {
+    let cleaned: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if cleaned.is_empty() {
+        "latest".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Download an update package into the app data directory and emit progress
+/// events so the UI can show a percentage while it downloads.
+pub async fn download_update(
+    state: &crate::state::SharedState,
+    app: &AppHandle,
+    url: &str,
+    version: &str,
+) -> Result<DownloadedUpdate, String> {
+    let parsed = validate_update_url(url)?;
+    let base_dir = {
+        let guard = state.inner.read().await;
+        guard
+            .config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    let updates_dir = base_dir.join("updates");
+    tokio::fs::create_dir_all(&updates_dir)
+        .await
+        .map_err(|e| format!("无法创建更新目录: {e}"))?;
+
+    let safe_version = sanitize_version(version);
+    #[cfg(target_os = "windows")]
+    let file_name = format!("hfut-ai4s-helper-{safe_version}.exe");
+    #[cfg(target_os = "macos")]
+    let file_name = format!("hfut-ai4s-helper-{safe_version}.dmg");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let file_name = format!("hfut-ai4s-helper-{safe_version}.bin");
+    let final_path = updates_dir.join(file_name);
+    let temp_path = final_path.with_extension("download");
+
+    // Avoid keeping stale installers around.
+    if let Ok(mut entries) = tokio::fs::read_dir(&updates_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let stale = path != final_path
+                && (name.ends_with(".download") || name.ends_with(".exe") || name.ends_with(".dmg"));
+            if stale {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("初始化下载器失败: {e}"))?;
+    let response = client
+        .get(parsed)
+        .header("User-Agent", "hfut-ai4s-helper")
+        .send()
+        .await
+        .map_err(|e| format!("下载更新失败: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载更新失败（HTTP {}）", response.status().as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("text/html") {
+        return Err("更新地址返回的不是安装包".to_string());
+    }
+    let total = response.content_length().unwrap_or(0);
+    let mut file = tokio::fs::File::create(&temp_path)
+        .await
+        .map_err(|e| format!("创建更新文件失败: {e}"))?;
+    let mut stream = response.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+    use tokio::io::AsyncWriteExt;
+
+    loop {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("写入更新文件失败: {e}"))?;
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_emit = Instant::now();
+                    let percent = if total > 0 {
+                        ((downloaded.min(total) * 100) / total).min(100) as u8
+                    } else {
+                        0
+                    };
+                    let _ = app.emit(
+                        "update-download-progress",
+                        DownloadProgress {
+                            version: version.to_string(),
+                            downloaded,
+                            total,
+                            percent,
+                        },
+                    );
+                }
+            }
+            Some(Err(e)) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(format!("下载更新中断: {e}"));
+            }
+            None => break,
+        }
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("写入更新文件失败: {e}"))?;
+    drop(file);
+
+    let bytes = tokio::fs::read(&temp_path)
+        .await
+        .map_err(|e| format!("读取更新文件失败: {e}"))?;
+    let valid = {
+        #[cfg(target_os = "windows")]
+        {
+            bytes.len() > 1024 * 1024 && bytes.starts_with(b"MZ")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            bytes.len() > 1024 * 1024 && !bytes.starts_with(b"<")
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            bytes.len() > 1024
+        }
+    };
+    if !valid {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err("下载的文件不是有效的安装包".to_string());
+    }
+
+    if final_path.exists() {
+        tokio::fs::remove_file(&final_path)
+            .await
+            .map_err(|e| format!("清理旧更新包失败: {e}"))?;
+    }
+    tokio::fs::rename(&temp_path, &final_path)
+        .await
+        .map_err(|e| format!("保存更新包失败: {e}"))?;
+    let size = tokio::fs::metadata(&final_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(downloaded);
+    let _ = app.emit(
+        "update-download-progress",
+        DownloadProgress {
+            version: version.to_string(),
+            downloaded: size,
+            total: size,
+            percent: 100,
+        },
+    );
+    Ok(DownloadedUpdate {
+        path: final_path.to_string_lossy().to_string(),
+        version: version.to_string(),
+        size,
+    })
+}
+
+fn single_quote_ps(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn encode_utf16le_base64(script: &str) -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Spawn a detached helper that waits for this process to exit, replaces the
+/// executable with the downloaded one, and relaunches it.
+#[cfg(target_os = "windows")]
+fn spawn_windows_installer(new_exe: &Path, current_exe: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let template = r#"$ErrorActionPreference = 'SilentlyContinue'
+$src = __SRC__
+$dst = __DST__
+$oldPid = __PID__
+for ($w = 0; $w -lt 120; $w++) {
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Milliseconds 800
+$copied = $false
+for ($i = 0; $i -lt 80; $i++) {
+  try {
+    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+    $copied = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 500
+  }
+}
+if ($copied) {
+  Start-Process -FilePath $dst -WorkingDirectory (Split-Path -LiteralPath $dst)
+} else {
+  Start-Process -FilePath $src -WorkingDirectory (Split-Path -LiteralPath $src)
+}
+"#;
+    let script = template
+        .replace("__SRC__", &single_quote_ps(&new_exe.to_string_lossy()))
+        .replace("__DST__", &single_quote_ps(&current_exe.to_string_lossy()))
+        .replace("__PID__", &std::process::id().to_string());
+    let encoded = encode_utf16le_base64(&script);
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动安装程序失败: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_installer(new_dmg: &Path, current_exe: &Path) -> Result<(), String> {
+    let app_bundle = current_exe
+        .ancestors()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "未找到应用程序包，无法自动安装".to_string())?;
+    let mount = std::env::temp_dir().join(format!("hfut-ai4s-update-{}", std::process::id()));
+    let quote = |value: &Path| {
+        format!("\"{}\"", value.to_string_lossy().replace('"', "\\\""))
+    };
+    let script = format!(
+        r#"APP_SRC=""
+/bin/sleep 1
+while /bin/kill -0 {pid} 2>/dev/null; do /bin/sleep 0.5; done
+/bin/mkdir -p {mount}
+/usr/bin/hdiutil attach -nobrowse -readonly -quiet -mountpoint {mount} {dmg}
+APP_SRC=$(/usr/bin/find {mount} -maxdepth 2 -name "*.app" -print -quit 2>/dev/null)
+if [ -n "$APP_SRC" ]; then
+  TARGET={target}
+  PARENT=$(/usr/bin/dirname "$TARGET")
+  if [ -w "$PARENT" ]; then
+    /bin/rm -rf "$TARGET"
+    if /bin/cp -R "$APP_SRC" "$TARGET"; then
+      /usr/bin/xattr -cr "$TARGET" 2>/dev/null || true
+      /usr/bin/hdiutil detach {mount} -quiet 2>/dev/null || true
+      /usr/bin/open "$TARGET"
+      exit 0
+    fi
+  fi
+fi
+/usr/bin/hdiutil detach {mount} -quiet 2>/dev/null || true
+/usr/bin/open {dmg}
+"#,
+        pid = std::process::id(),
+        mount = quote(&mount),
+        dmg = quote(new_dmg),
+        target = quote(&app_bundle),
+    );
+    std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动安装程序失败: {e}"))
+}
+
+/// Validate that the package path lives inside the app's updates directory,
+/// then launch the platform installer helper and let the caller exit the app.
+pub async fn install_downloaded_update(
+    state: &crate::state::SharedState,
+    path: &str,
+) -> Result<(), String> {
+    let base_dir = {
+        let guard = state.inner.read().await;
+        guard
+            .config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    let updates_dir = base_dir.join("updates");
+    let new_path: PathBuf = path.into();
+    let canonical_new = tokio::fs::canonicalize(&new_path)
+        .await
+        .map_err(|_| "更新安装包不存在，请重新下载".to_string())?;
+    let canonical_updates = tokio::fs::canonicalize(&updates_dir)
+        .await
+        .map_err(|_| "更新目录不存在".to_string())?;
+    if !canonical_new.starts_with(&canonical_updates) {
+        return Err("更新安装包路径无效".to_string());
+    }
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        spawn_windows_installer(&canonical_new, &current_exe)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn_macos_installer(&canonical_new, &current_exe)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (&canonical_new, &current_exe);
+        Err("当前系统不支持自动安装更新".to_string())
+    }
 }
 
 pub fn current_platform_key() -> (&'static str, &'static str) {
@@ -336,5 +706,31 @@ mod tests {
         );
         assert_eq!(normalize_desktop_tag_version("android-v1.2.5"), None);
         assert_eq!(normalize_desktop_tag_version("android-v2.0.0"), None);
+    }
+
+    #[test]
+    fn update_download_requires_https_and_known_hosts() {
+        assert!(validate_update_url(
+            "https://cnb.cool/sunshineboy06/ai4s-helper-release/-/releases/download/v1.2.7/app.exe"
+        )
+        .is_ok());
+        assert!(validate_update_url(
+            "https://github.com/Sunshineboy06/ai4s-helper/releases/download/v1.2.7/app.exe"
+        )
+        .is_ok());
+        assert!(validate_update_url("http://github.com/a.exe").is_err());
+        assert!(validate_update_url("https://evil.example/a.exe").is_err());
+    }
+
+    #[test]
+    fn update_version_is_sanitized_for_file_names() {
+        assert_eq!(sanitize_version("v1.2.7"), "v1.2.7");
+        assert_eq!(sanitize_version("../../etc"), "....etc");
+        assert_eq!(sanitize_version(""), "latest");
+    }
+
+    #[test]
+    fn powershell_literal_quoting_escapes_single_quotes() {
+        assert_eq!(single_quote_ps("C:\\A B\\it's.exe"), "'C:\\A B\\it''s.exe'");
     }
 }

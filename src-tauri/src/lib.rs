@@ -200,6 +200,32 @@ async fn check_update(state: State<'_, SharedState>) -> Result<UpdateCheckResult
 }
 
 #[tauri::command]
+async fn download_update(
+    url: String,
+    version: String,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<updater::DownloadedUpdate, String> {
+    updater::download_update(state.inner(), &app, &url, &version).await
+}
+
+#[tauri::command]
+async fn install_update(
+    path: String,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<(), String> {
+    updater::install_downloaded_update(state.inner(), &path).await?;
+    state.remove_runtime_file_sync();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        app_handle.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
 async fn create_desktop_shortcut() -> Result<String, String> {
     create_shortcut_impl()
 }
@@ -1173,6 +1199,8 @@ pub fn run() {
             open_platform_window,
             open_external_url,
             check_update,
+            download_update,
+            install_update,
             create_desktop_shortcut,
             set_manual_cookie,
             check_session_now,

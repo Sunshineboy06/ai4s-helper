@@ -13,6 +13,8 @@
     "allow-open-platform-window",
     "allow-open-external-url",
     "allow-check-update",
+    "allow-download-update",
+    "allow-install-update",
     "allow-create-desktop-shortcut",
     "allow-set-manual-cookie",
     "allow-check-session-now",
