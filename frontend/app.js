@@ -114,10 +114,14 @@ const el = {
   codexConfigSnippet: document.getElementById("codexConfigSnippet"),
   codexEnvLabel: document.getElementById("codexEnvLabel"),
   codexEnvSnippet: document.getElementById("codexEnvSnippet"),
+  codexCliLabel: document.getElementById("codexCliLabel"),
+  codexCliSnippet: document.getElementById("codexCliSnippet"),
   dshBaseUrl: document.getElementById("dshBaseUrl"),
   dshModelId: document.getElementById("dshModelId"),
-  dshEnvLabel: document.getElementById("dshEnvLabel"),
-  dshEnvSnippet: document.getElementById("dshEnvSnippet"),
+  dshContextWindow: document.getElementById("dshContextWindow"),
+  dshMaxTokens: document.getElementById("dshMaxTokens"),
+  dshInputTypes: document.getElementById("dshInputTypes"),
+  dshEfforts: document.getElementById("dshEfforts"),
   workbuddyUrl: document.getElementById("workbuddyUrl"),
   workbuddyModel: document.getElementById("workbuddyModel"),
   cherryUrl: document.getElementById("cherryUrl"),
@@ -188,10 +192,13 @@ const MODEL_SPECS = {
       thinking: true,
       thinkingOnly: false,
       allowDisableThinking: true,
-      responsesApi: false,
-      effortsText: "低 / 高 / 超高（默认使用请求层默认值）",
-      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K；如偶发超时可先填 16384)",
+      efforts: ["低", "高", "极致"],
+      defaultEffort: "高",
+      maxInputTokens: "131072（或 262144）",
+      maxOutputTokens: "65536",
     },
+    codexEffort: "high",
+    dsh: { contextWindow: "131072", maxTokens: "65536", image: true, efforts: "low / high / max" },
     sdkEffort: "high",
   },
   "GLM-5.3": {
@@ -210,10 +217,13 @@ const MODEL_SPECS = {
       thinking: true,
       thinkingOnly: true,
       allowDisableThinking: false,
-      responsesApi: false,
-      effortsText: "低 / 高 / 极致（默认 max）",
-      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K，最高支持 128K)",
+      efforts: ["低", "高", "极致"],
+      defaultEffort: "极致",
+      maxInputTokens: "131072",
+      maxOutputTokens: "65536",
     },
+    codexEffort: "high",
+    dsh: { contextWindow: "131072", maxTokens: "65536", image: false, efforts: "low / high / max" },
     sdkEffort: "max",
   },
   "GLM-5.3-Flash": {
@@ -232,10 +242,13 @@ const MODEL_SPECS = {
       thinking: true,
       thinkingOnly: false,
       allowDisableThinking: false,
-      responsesApi: false,
-      effortsText: "低 / 高 / 极致（默认 max）",
-      inOutText: "输入填 131072 (128K)，输出填 65536 (64K，最高支持 128K)",
+      efforts: ["低", "高", "极致"],
+      defaultEffort: "极致",
+      maxInputTokens: "131072",
+      maxOutputTokens: "65536",
     },
+    codexEffort: "high",
+    dsh: { contextWindow: "131072", maxTokens: "65536", image: true, efforts: "low / high / max" },
     sdkEffort: "high",
   },
   "Qwen3.8-Flash": {
@@ -254,12 +267,41 @@ const MODEL_SPECS = {
       thinking: true,
       thinkingOnly: false,
       allowDisableThinking: true,
-      responsesApi: false,
-      effortsText: "低 / 中 / 高（默认自动）",
-      inOutText: "输入填 131072 (128K) 或 262144，输出填 65536 (64K)",
+      efforts: ["低", "中", "高"],
+      defaultEffort: "自动（使用请求层默认值）",
+      maxInputTokens: "131072（或 262144）",
+      maxOutputTokens: "65536",
     },
+    codexEffort: "high",
+    dsh: { contextWindow: "131072", maxTokens: "65536", image: true, efforts: "low / medium / high" },
     sdkEffort: "high",
   },
+};
+// Shown for models the platform lists but this guide has no verified entry for.
+const FALLBACK_SPEC = {
+  role: "学校 AI4S 平台模型",
+  context: "以平台配置为准",
+  maxOutput: "建议填 16384–65536",
+  vision: { text: "以模型实际能力为准", cls: "" },
+  thinking: { text: "支持（视模型版本）", cls: "" },
+  efforts: "low / high / max",
+  tools: { text: "支持 OpenAI 兼容调用", cls: "is-ok" },
+  pitfall: "提示：若在 WorkBuddy 等客户端报错，优先取消勾选「OpenAI Responses API」，改走标准 Chat Completions 协议。",
+  calmPitfall: true,
+  wb: {
+    toolCall: true,
+    vision: false,
+    thinking: true,
+    thinkingOnly: false,
+    allowDisableThinking: true,
+    efforts: ["低", "中", "高"],
+    defaultEffort: "自动（使用请求层默认值）",
+    maxInputTokens: "131072",
+    maxOutputTokens: "65536",
+  },
+  codexEffort: "high",
+  dsh: { contextWindow: "131072", maxTokens: "65536", image: false, efforts: "low / medium / high" },
+  sdkEffort: "high",
 };
 const KEY_PLACEHOLDER = "粘贴你的sk密钥";
 
@@ -507,28 +549,7 @@ let specPanelModel = null;
 function renderModelSpecPanel(modelId) {
   if (modelId === specPanelModel) return;
   specPanelModel = modelId;
-  const spec = MODEL_SPECS[modelId] || {
-    role: "学校 AI4S 平台模型",
-    context: "以平台配置为准",
-    maxOutput: "建议填 16384–65536",
-    vision: { text: "以模型实际能力为准", cls: "" },
-    thinking: { text: "支持（视模型版本）", cls: "" },
-    efforts: "low / high / max",
-    tools: { text: "支持 OpenAI 兼容调用", cls: "is-ok" },
-    pitfall: "提示：若在 WorkBuddy 等客户端报错，优先取消勾选「OpenAI Responses API」，改走标准 Chat Completions 协议。",
-    calmPitfall: true,
-    wb: {
-      toolCall: true,
-      vision: false,
-      thinking: true,
-      thinkingOnly: false,
-      allowDisableThinking: true,
-      responsesApi: false,
-      effortsText: "默认自动",
-      inOutText: "输入填 131072 (128K)，输出填 16384–65536",
-    },
-    sdkEffort: "high",
-  };
+  const spec = MODEL_SPECS[modelId] || FALLBACK_SPEC;
 
   if (el.specModelId) el.specModelId.textContent = modelId;
   if (el.specRoleTag) el.specRoleTag.textContent = spec.role;
@@ -568,17 +589,20 @@ function renderModelSpecPanel(modelId) {
 
     const title = document.createElement("div");
     title.className = "wb-checklist-title";
-    title.textContent = `WorkBuddy「编辑模型 → 高级配置」照抄清单（当前：${modelId}）`;
+    title.textContent = `WorkBuddy「高级配置」照抄清单（当前：${modelId}）`;
 
     const checks = document.createElement("div");
     checks.className = "wb-checks";
+    // Labels are the exact checkbox names in WorkBuddy's 高级配置 form. The two
+    // protocol switches are always left off for the school gateway.
     const items = [
       { label: "工具调用", on: wb.toolCall, dangerOff: false },
       { label: "图片输入", on: wb.vision, dangerOff: !wb.vision },
       { label: "思考模式", on: wb.thinking, dangerOff: false },
       { label: "仅思考模式", on: wb.thinkingOnly, dangerOff: false },
       { label: "允许关闭思考", on: wb.allowDisableThinking, dangerOff: !wb.allowDisableThinking && wb.thinkingOnly },
-      { label: "OpenAI Responses API（务必关闭）", on: wb.responsesApi, dangerOff: true },
+      { label: "OpenAI Responses API", on: false, dangerOff: true },
+      { label: "自定义协议", on: false, dangerOff: true },
     ];
     for (const it of items) {
       const pill = document.createElement("span");
@@ -588,11 +612,15 @@ function renderModelSpecPanel(modelId) {
       checks.append(pill);
     }
 
-    const params = document.createElement("div");
-    params.className = "wb-params-line";
-    params.textContent = `推荐思考强度：${wb.effortsText} ｜ ${wb.inOutText}`;
+    const efforts = document.createElement("div");
+    efforts.className = "wb-params-line";
+    efforts.textContent = `支持的思考强度：勾选 ${wb.efforts.join(" / ")} ｜ 默认思考强度：${wb.defaultEffort}`;
 
-    el.workbuddyChecklist.append(title, checks, params);
+    const limits = document.createElement("div");
+    limits.className = "wb-params-line";
+    limits.textContent = `最大输入 Token：${wb.maxInputTokens} ｜ 最大输出 Token：${wb.maxOutputTokens}（留空则跟随提供商默认值）`;
+
+    el.workbuddyChecklist.append(title, checks, efforts, limits);
   }
 }
 
@@ -602,7 +630,7 @@ function renderGuideSnippets(snap) {
   const origin = `http://127.0.0.1:${port}`;
   const v1Url = `${origin}/v1`;
   const activeModel = selectedGuideModel || snap.synced_default_model || PLATFORM_MODELS[0];
-  const activeSpec = MODEL_SPECS[activeModel];
+  const activeSpec = MODEL_SPECS[activeModel] || FALLBACK_SPEC;
   const displayKey = snap.has_api_key ? (snap.api_key_preview || "sk-••••") : KEY_PLACEHOLDER;
 
   // Every snippet below depends on these three values only.
@@ -616,6 +644,10 @@ function renderGuideSnippets(snap) {
   el.learningosModel.textContent = activeModel;
   el.dshBaseUrl.textContent = v1Url;
   el.dshModelId.textContent = activeModel;
+  el.dshContextWindow.textContent = activeSpec.dsh.contextWindow;
+  el.dshMaxTokens.textContent = activeSpec.dsh.maxTokens;
+  el.dshInputTypes.textContent = activeSpec.dsh.image ? "文本 + 图片" : "仅文本";
+  el.dshEfforts.textContent = activeSpec.dsh.efforts;
   el.workbuddyUrl.textContent = v1Url;
   el.workbuddyModel.textContent = activeModel;
   el.cherryUrl.textContent = v1Url;
@@ -646,36 +678,40 @@ $env:ANTHROPIC_AUTH_TOKEN="${displayKey}"
 $env:ANTHROPIC_MODEL="${activeModel}"
 claude`;
 
+  // The alias rows keep Claude Code's /model picker (Sonnet / Opus / Haiku) on
+  // school models; without them those aliases request Anthropic model names.
   el.claudeSettingsSnippet.textContent = `{
   "env": {
     "ANTHROPIC_BASE_URL": "${origin}",
     "ANTHROPIC_AUTH_TOKEN": "${displayKey}",
-    "ANTHROPIC_MODEL": "${activeModel}"
+    "ANTHROPIC_MODEL": "${activeModel}",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "${activeModel}",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "${activeModel}",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "${activeModel}"
   }
 }`;
 
-  el.codexConfigSnippet.textContent = `model = "${activeModel}"
+  // Current Codex builds reject wire_api = "chat"; the provider must speak Responses.
+  el.codexConfigSnippet.textContent = `# ① 文件最上面、第一个 [xxx] 之前的三行
+model = "${activeModel}"
+model_reasoning_effort = "${activeSpec.codexEffort}"
 model_provider = "hfut_ai4s"
 
+# ② 追加到文件末尾的一段
 [model_providers.hfut_ai4s]
 name = "HFUT AI4S"
 base_url = "${v1Url}"
 env_key = "HFUT_AI4S_API_KEY"
-wire_api = "chat"`;
+wire_api = "responses"`;
 
   el.codexEnvSnippet.textContent = IS_MAC
-    ? `export HFUT_AI4S_API_KEY="${displayKey}"
-codex`
-    : `$env:HFUT_AI4S_API_KEY="${displayKey}"
+    ? `export HFUT_AI4S_API_KEY="${displayKey}"`
+    : `setx HFUT_AI4S_API_KEY "${displayKey}"`;
+
+  el.codexCliSnippet.textContent = `${IS_MAC ? "export " : "$env:"}HFUT_AI4S_API_KEY="${displayKey}"
 codex`;
 
-  el.dshEnvSnippet.textContent = IS_MAC
-    ? `export OPENAI_BASE_URL="${v1Url}"
-export OPENAI_API_KEY="${displayKey}"`
-    : `$env:OPENAI_BASE_URL="${v1Url}"
-$env:OPENAI_API_KEY="${displayKey}"`;
-
-  const effort = activeSpec?.sdkEffort || "high";
+  const effort = activeSpec.sdkEffort || "high";
   el.sdkSnippet.textContent = `from openai import OpenAI
 
 client = OpenAI(
@@ -1788,7 +1824,13 @@ async function bootstrap() {
       el.calmFootNote.textContent = "关闭窗口后会收进顶部菜单栏继续在后台工作；点 Dock 或菜单栏图标可再打开。";
     }
     if (el.claudeTermLabel) {
-      el.claudeTermLabel.textContent = "方式 A · 终端临时启动（zsh / bash）";
+      el.claudeTermLabel.textContent = "方式 A · 只在当前终端临时用（zsh / bash）";
+    }
+    if (el.codexEnvLabel) {
+      el.codexEnvLabel.textContent = "方式 A · 桌面版 Codex：把下面这行写进 ~/.zshrc（只需做一次）";
+    }
+    if (el.codexCliLabel) {
+      el.codexCliLabel.textContent = "方式 B · 只在终端里临时运行 Codex CLI（zsh / bash）";
     }
   }
   try {

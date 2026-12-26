@@ -259,6 +259,7 @@
           <header class="view-head">
             <h1 class="blur-in">模型参数与工具接入指南</h1>
             <p>学校 AI4S 上游接入移动云 MoMA，本助手原样透传全部已放行模型。先点选你要用的模型查看完整能力与避坑参数，再按对应平台手把手照填即可。</p>
+            <p class="spec-footnote">各平台教程里的入口与字段名称，均已对照真实软件逐项核对：WorkBuddy 5.13、Claude Code 2.1、Codex 26.12（商店版）、DeepSeek Harness 0.3、Learning OS 319。软件升级后个别入口名称可能略有不同。</p>
           </header>
 
           <!-- Dynamic Model Switcher + Full Model Capabilities Spec Card -->
@@ -366,15 +367,18 @@
             <article class="glass-card guide-card">
               <div class="guide-card-head">
                 <div>
-                  <h2>Learning OS 手把手接入</h2>
-                  <p class="guide-lead">合工大校友开发的本地优先学习空间，已原生适配本助手的端口自愈发现与密钥自动同步。</p>
+                  <h2>Learning OS 接入（自动同步，无需手填）</h2>
+                  <p class="guide-lead">Learning OS 已原生适配本助手：只要助手在后台运行，它会自己找到端口和密钥，并建好一个叫「合肥工业大学 AI4S 平台（校外助手）」的服务商。</p>
                 </div>
                 <span class="soft-tag is-ok">推荐 · 自动同步</span>
               </div>
               <ol class="num-steps">
-                <li><strong>自动同步（最省心）</strong>：先在本助手「开始」页完成第 1 步登录 WebVPN 与第 2 步保存 <code>sk-</code> 密钥，直接打开 Learning OS 即可自动识别本机助手并创建「合肥工业大学 AI4S 平台（校外助手）」服务商，无需手动填。</li>
-                <li><strong>手动配置</strong>：如使用旧版或想手工核对，在 Learning OS 进入 <strong>设置 › AI › 自己填 API Key</strong>，将下方接口地址、模型名称与 API Key 依次贴入后点击「保存服务商」。</li>
-                <li><strong>校园网内免助手直连</strong>：在教室/图书馆连校园网时，可在「常用平台」里直接点内置预设 <strong>合肥工业大学 AI4S 平台</strong>（<code>http://172.31.243.207/v1</code>），建议校内与校外两个配置同时保留，按网络环境一键切换。</li>
+                <li><strong>先把助手准备好</strong>：在本助手「开始」页完成第 1 步「一键连接 WebVPN」和第 2 步「验证并保存」密钥（保持勾选「本机加密保存，并自动同步给 Learning OS」）。</li>
+                <li><strong>打开 Learning OS → 设置 › AI</strong>（设置页默认停在 AI 分区）。顶部会出现绿色状态卡 <strong>「已自动同步校外助手」</strong>，下方一行写着 <code>当前端口 127.0.0.1:8787 · 模型 …</code>——到这里已经接通，<strong>什么都不用填</strong>。</li>
+                <li><strong>如果卡片是「已检测到「合肥工业大学AI4S使用助手」」却没有变绿</strong>：卡片会直接写明缺什么（「请在助手中完成 WebVPN 登录」或「验证 API 密钥」）。照做后回到 Learning OS 点 <strong>「立即重新同步」</strong>。</li>
+                <li><strong>手动填写（仅自动同步不可用时）</strong>：同一页向下，点开折叠的 <strong>「自己填 API Key」</strong>，把下方三项原样贴入（接口地址 / API Key / 模型名称），点 <strong>「保存服务商」</strong>。若提示「已有相同的服务商和模型」，说明自动同步其实已经建好了，直接用即可。</li>
+                <li><strong>别点错预设</strong>：「常用平台」里的 <strong>「合肥工业大学 AI4S 平台」</strong> 填的是校园网直连地址（<code>http://172.31.243.207/v1</code>），只有连着校园网或学校 VPN 时才通；在校外请手动填下方本机地址。</li>
+                <li><strong>校园网内免助手直连</strong>：在教室、图书馆连校园网时，点上述预设、只补 API Key 即可，不需要启动本助手。</li>
                 <li><strong>视觉识图建议</strong>：需要传课件/板书照片识字时，请优先选用 <code>DeepSeek-V4.1-Flash</code>、<code>GLM-5.3-Flash</code> 或 <code>Qwen3.8-Flash</code>（<code>GLM-5.3</code> 为纯文本模型，不支持传图）。</li>
               </ol>
               <div class="well-stack">
@@ -414,35 +418,36 @@
             <article class="glass-card guide-card">
               <div class="guide-card-head">
                 <div>
-                  <h2>WorkBuddy 手把手配置（防报错版）</h2>
-                  <p class="guide-lead">按下面步骤逐项填写与勾选，可彻底避开 <code>Model did not produce a final response! 10000</code> 报错。</p>
+                  <h2>WorkBuddy 逐项配置（照抄版）</h2>
+                  <p class="guide-lead">下面的名称与 WorkBuddy「添加模型」窗口里的文字一一对应：先填三项基本信息，再展开「高级配置」按清单勾选。</p>
                 </div>
                 <span class="soft-tag is-warn">重点避坑</span>
               </div>
 
               <div class="pitfall-callout">
-                <strong>最常见报错提醒：</strong>在 WorkBuddy「编辑模型 → 高级配置」里，<strong>务必取消勾选 <code>☐ OpenAI Responses API</code></strong>！学校网关与移动云 MoMA 走标准 Chat Completions 协议最稳定；勾选 Responses API 极易触发 <code>Model did not produce a final response! (10000)</code>。
+                <strong>最常见报错提醒：</strong>「高级配置」里的 <strong><code>OpenAI Responses API</code> 保持不勾选</strong>。学校网关与移动云 MoMA 走标准 Chat Completions 协议最稳定；勾选 Responses API 极易触发 <code>Model did not produce a final response! (10000)</code>。下面的「自定义协议」同样保持关闭，WorkBuddy 才会自动把接口地址补全成 <code>/chat/completions</code>。
               </div>
 
               <ol class="num-steps">
-                <li>打开 WorkBuddy → 左下角设置 → <strong>系统设置 › 模型</strong> → 点击 <strong>「+ 添加模型」</strong>。</li>
-                <li>提供商选择 <strong>自定义（Custom）</strong>（协议走 OpenAI 兼容）。</li>
-                <li><strong>接口地址（Base URL）</strong> 填下方带 <code>/v1</code> 结尾的地址（<strong>不要</strong>手动在后面拼 <code>/chat/completions</code>）。</li>
-                <li><strong>模型 ID</strong> 严格区分大小写填入下方 ID，<strong>API Key</strong> 填入你在学校 AI4S 平台申请的 <code>sk-...</code> 密钥。</li>
-                <li>点开「编辑模型 → 高级配置」，严格照下方<strong>当前模型的推荐勾选清单</strong>打勾后点「保存」即可。</li>
+                <li>打开 WorkBuddy → 左下角 <strong>设置（系统设置）</strong> → <strong>模型</strong> → 点 <strong>「+ 添加模型」</strong>。</li>
+                <li><strong>供应商</strong> 选 <strong>自定义</strong>（界面提示：仅支持 OpenAI 兼容协议 API）。</li>
+                <li><strong>模型名称</strong> 填下方模型 ID（大小写必须完全一致）；<strong>接口地址</strong> 填下方带 <code>/v1</code> 结尾的地址（<strong>不要</strong>自己再拼 <code>/chat/completions</code>）；<strong>API Key</strong> 填学校 AI4S 平台申请的 <code>sk-…</code> 密钥。</li>
+                <li>展开 <strong>「高级配置」</strong>，按下方「照抄清单」逐项勾选，并填好思考强度与 Token 上限。</li>
+                <li>点 <strong>「测试连接」</strong>，通过后保存；已经添加过的模型，在列表里点「编辑模型」就能改这几项。</li>
+                <li>回到对话窗口，在输入框的模型选择器里切到这个模型；要调思考强度也在同一个选择器里选（低 / 中 / 高 / 超高 / 极致）。</li>
               </ol>
 
               <div class="well-stack">
                 <div class="well-copy-bar">
-                  <span class="well-k">Base URL</span>
+                  <span class="well-k">接口地址</span>
                   <code class="well-v" id="workbuddyUrl">http://127.0.0.1:8787/v1</code>
                   <span class="copy-wrap">
-                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="workbuddyUrl" aria-label="复制 WorkBuddy Base URL">复制</button>
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="workbuddyUrl" aria-label="复制 WorkBuddy 接口地址">复制</button>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
                 <div class="well-copy-bar">
-                  <span class="well-k">Model ID</span>
+                  <span class="well-k">模型名称</span>
                   <code class="well-v" id="workbuddyModel">DeepSeek-V4.1-Flash</code>
                   <span class="copy-wrap">
                     <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="workbuddyModel" aria-label="复制 WorkBuddy 模型 ID">复制</button>
@@ -468,21 +473,23 @@
             <article class="glass-card guide-card">
               <div class="guide-card-head">
                 <div>
-                  <h2>Claude Code 手把手接入</h2>
-                  <p class="guide-lead" id="claudeGuideLead">学校 AI4S 平台原生支持 Anthropic <code>/v1/messages</code>，无需额外协议转换。</p>
+                  <h2>Claude Code 接入（写进 settings.json，一次长期生效）</h2>
+                  <p class="guide-lead" id="claudeGuideLead">Claude Code 走 Anthropic <code>/v1/messages</code> 协议。推荐直接写配置文件，以后每次敲 <code>claude</code> 都走学校模型。</p>
                 </div>
                 <span class="soft-tag">Anthropic 原生</span>
               </div>
               <div class="pitfall-callout is-info">
-                <strong>注意地址区别：</strong>Claude Code 的 <code>ANTHROPIC_BASE_URL</code> <strong>末尾不要加 <code>/v1</code></strong>（直接填 <code>http://127.0.0.1:8787</code>），它会自动拼接 <code>/v1/messages</code>；若写多了 <code>/v1</code> 会变成 <code>/v1/v1/messages</code> 导致 404。
+                <strong>注意地址区别：</strong>Claude Code 的 <code>ANTHROPIC_BASE_URL</code> <strong>末尾不要加 <code>/v1</code></strong>（直接填 <code>http://127.0.0.1:8787</code>），它会自己拼接 <code>/v1/messages</code>；写多了会变成 <code>/v1/v1/messages</code> 导致 404。
               </div>
               <ol class="num-steps">
                 <li>确认本助手已登录 WebVPN（左侧绿点），并保持在后台运行。</li>
-                <li>推荐用 <code>GLM-5.3</code>（复杂工程编码强）或 <code>DeepSeek-V4.1-Flash</code>（响应快、支持看截图），在顶部切换模型后直接复制下方命令。</li>
-                <li>如果只想在当前终端试用选「方式 A」；想以后每次直接敲 <code>claude</code> 都能用，推荐用「方式 B」写入配置文件。</li>
+                <li>打开 <code>C:\Users\你的用户名\.claude\settings.json</code>（macOS 为 <code>~/.claude/settings.json</code>）。这个文件通常已经存在，里面有 permissions 等个人设置——<strong>只把下面 <code>env</code> 里的几行合并进去，不要用这段覆盖整个文件</strong>：已有 <code>"env"</code> 就把几行填到它里面，没有就把整个 <code>"env"</code> 块加在最外层。</li>
+                <li>保存后<strong>关掉当前终端重新打开</strong>再运行 <code>claude</code>（已经开着的 Claude Code 不会读取新配置）。</li>
+                <li><code>ANTHROPIC_DEFAULT_SONNET_MODEL</code> 等三行是模型别名映射：这样在 Claude Code 里用 <code>/model</code> 切换 Sonnet / Opus / Haiku 时都会走学校这个模型；不映射的话，切到别名会去请求 Claude 官方模型名而失败。想让三个别名分别对应不同的学校模型，把这三行改成不同模型 ID 即可。</li>
+                <li>验证：发一句话后，本助手「转发记录」里出现 <code>POST /v1/messages</code> 且状态 <code>200</code> 即接通。</li>
               </ol>
               <div class="snippet-block">
-                <span class="snippet-label" id="claudeTermLabel">方式 A · 终端临时启动（PowerShell）</span>
+                <span class="snippet-label" id="claudeTermLabel">方式 A · 只在当前终端临时用（PowerShell）</span>
                 <div class="dark-code-wrap">
                   <pre><code id="claudeSnippet">$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"
 $env:ANTHROPIC_AUTH_TOKEN="粘贴你的sk密钥"
@@ -495,13 +502,16 @@ claude</code></pre>
                 </div>
               </div>
               <div class="snippet-block">
-                <span class="snippet-label">方式 B · 写入 <code>~/.claude/settings.json</code> 长期生效</span>
+                <span class="snippet-label">方式 B（推荐）· 合并进 <code>~/.claude/settings.json</code></span>
                 <div class="dark-code-wrap">
                   <pre><code id="claudeSettingsSnippet">{
   "env": {
     "ANTHROPIC_BASE_URL": "http://127.0.0.1:8787",
     "ANTHROPIC_AUTH_TOKEN": "粘贴你的sk密钥",
-    "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash"
+    "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "DeepSeek-V4.1-Flash",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "DeepSeek-V4.1-Flash",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "DeepSeek-V4.1-Flash"
   }
 }</code></pre>
                   <span class="copy-wrap code-copy">
@@ -518,30 +528,34 @@ claude</code></pre>
             <article class="glass-card guide-card">
               <div class="guide-card-head">
                 <div>
-                  <h2>Codex CLI / App 手把手接入</h2>
-                  <p class="guide-lead">通过自定义 <code>model_provider</code> 指向本机网关，支持 Chat 与 Responses 双协议。</p>
+                  <h2>Codex 接入（config.toml 改两处）</h2>
+                  <p class="guide-lead">Codex 只读 <code>~/.codex/config.toml</code>。新版 Codex 的自定义提供商<strong>只支持 Responses 协议</strong>（<code>wire_api = "chat"</code> 已被移除，照旧写法会直接报错），按下面合并即可。</p>
                 </div>
                 <span class="soft-tag">TOML 配置</span>
               </div>
               <div class="pitfall-callout is-info">
-                <strong>稳定性提示：</strong>Codex 配置中 <code>wire_api = "chat"</code>（走 <code>/v1/chat/completions</code>）在移动云 MoMA 通道下最稳定；若使用的 Codex 新版强制要求 Responses API，可将 <code>wire_api</code> 改为 <code>"responses"</code> 测试。
+                <strong>两个容易踩的坑：</strong>① 文件里只要出现了 <code>[xxx]</code> 段，<code>model = …</code> 这类顶层配置就必须写在<strong>第一个 <code>[xxx]</code> 之前</strong>，不能直接追加到文件末尾；② 密钥通过环境变量 <code>HFUT_AI4S_API_KEY</code> 传入，<strong>不要去改 <code>auth.json</code></strong>，这样你原来的 ChatGPT 登录不受影响。
               </div>
               <ol class="num-steps">
-                <li>打开或新建 <code>~/.codex/config.toml</code>（Windows 路径：<code>C:\Users\你的用户名\.codex\config.toml</code>），贴入下方配置并保存。</li>
-                <li>在终端设置环境变量 <code>HFUT_AI4S_API_KEY</code> 为你的 <code>sk-...</code> 密钥（点复制会自动填入已保存的真实密钥）。</li>
-                <li>运行 <code>codex</code> 后发一句话，切回本助手「转发记录」看到 <code>200</code> 与首字时间即代表接通。</li>
+                <li>打开 <code>C:\Users\你的用户名\.codex\config.toml</code>（macOS 为 <code>~/.codex/config.toml</code>）。文件已存在时：把<strong>文件最上面</strong>的 <code>model</code>、<code>model_reasoning_effort</code>、<code>model_provider</code> 三行改成下面 ① 的样子（原来没有就加在第一行），再把 ② 的 <code>[model_providers.hfut_ai4s]</code> 整段<strong>追加到文件末尾</strong>。其余内容保持不动。</li>
+                <li>设置密钥：用桌面版 Codex 的，在终端里执行「方式 A」后<strong>完全退出 Codex 再重新打开</strong>（从开始菜单启动时才会读到新的环境变量）；只在终端里敲 <code>codex</code> 的，用「方式 B」。</li>
+                <li>运行 Codex 发一句话，本助手「转发记录」里出现 <code>POST /v1/responses</code> 且状态 <code>200</code> 即接通。</li>
+                <li>想切回原来的 ChatGPT / OpenAI：把文件最上面的 <code>model_provider</code> 改回 <code>"openai"</code>（以及原来的 <code>model</code>）即可，末尾的 <code>[model_providers.hfut_ai4s]</code> 段留着不影响。</li>
               </ol>
               <div class="snippet-block">
                 <span class="snippet-label"><code>~/.codex/config.toml</code></span>
                 <div class="dark-code-wrap">
-                  <pre><code id="codexConfigSnippet">model = "DeepSeek-V4.1-Flash"
+                  <pre><code id="codexConfigSnippet"># ① 文件最上面、第一个 [xxx] 之前的三行
+model = "DeepSeek-V4.1-Flash"
+model_reasoning_effort = "high"
 model_provider = "hfut_ai4s"
 
+# ② 追加到文件末尾的一段
 [model_providers.hfut_ai4s]
 name = "HFUT AI4S"
 base_url = "http://127.0.0.1:8787/v1"
 env_key = "HFUT_AI4S_API_KEY"
-wire_api = "chat"</code></pre>
+wire_api = "responses"</code></pre>
                   <span class="copy-wrap code-copy">
                     <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="codexConfigSnippet" aria-label="复制 Codex config.toml">复制</button>
                     <span class="copy-tip" role="status"></span>
@@ -549,16 +563,27 @@ wire_api = "chat"</code></pre>
                 </div>
               </div>
               <div class="snippet-block">
-                <span class="snippet-label" id="codexEnvLabel">设置密钥并启动</span>
+                <span class="snippet-label" id="codexEnvLabel">方式 A · 桌面版 Codex：把密钥存进当前用户的环境变量（只需做一次）</span>
                 <div class="dark-code-wrap">
-                  <pre><code id="codexEnvSnippet">$env:HFUT_AI4S_API_KEY="粘贴你的sk密钥"
-codex</code></pre>
+                  <pre><code id="codexEnvSnippet">setx HFUT_AI4S_API_KEY "粘贴你的sk密钥"</code></pre>
                   <span class="copy-wrap code-copy">
-                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="codexEnvSnippet" aria-label="复制 Codex 启动命令">复制</button>
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="codexEnvSnippet" aria-label="复制 Codex 设置密钥命令">复制</button>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
               </div>
+              <div class="snippet-block">
+                <span class="snippet-label" id="codexCliLabel">方式 B · 只在终端里临时运行 Codex CLI（PowerShell）</span>
+                <div class="dark-code-wrap">
+                  <pre><code id="codexCliSnippet">$env:HFUT_AI4S_API_KEY="粘贴你的sk密钥"
+codex</code></pre>
+                  <span class="copy-wrap code-copy">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="codexCliSnippet" aria-label="复制 Codex 临时启动命令">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+              <p class="spec-footnote">说明：学校网关是否开放 Responses 接口，以「转发记录」里的状态码为准——若显示 <code>404</code> / <code>405</code>，说明当前网关未开放该接口，Codex 暂时接不上，请改用 Claude Code、WorkBuddy 或 DeepSeek Harness。不想让密钥留在 PowerShell 历史记录里，可把方式 A 换成 <code>[Environment]::SetEnvironmentVariable("HFUT_AI4S_API_KEY", (Read-Host "粘贴 AI4S 密钥"), "User")</code>（粘贴后回车，同样只需做一次）。</p>
             </article>
           </div>
 
@@ -567,16 +592,21 @@ codex</code></pre>
             <article class="glass-card guide-card">
               <div class="guide-card-head">
                 <div>
-                  <h2>DeepSeek Harness（dsh）手把手接入</h2>
-                  <p class="guide-lead">通过「自定义提供方」接入学校 AI4S 平台的任意已放行模型，走标准 OpenAI 兼容协议。</p>
+                  <h2>DeepSeek Harness 接入（自定义模型 API）</h2>
+                  <p class="guide-lead">Harness 在「设置 › 模型」里可以添加「自定义模型 API」，按下面顺序填一遍即可；四个学校模型可以放在同一个提供商下。</p>
                 </div>
                 <span class="soft-tag">OpenAI 兼容</span>
               </div>
               <ol class="num-steps">
-                <li>打开 DeepSeek Harness → 进入 <strong>模型设置 › 添加提供方（Add Provider）</strong> → 选择 <strong>自定义提供方（Custom Provider）</strong>。</li>
-                <li>依次填入下方 <code>Provider ID</code>、带 <code>/v1</code> 结尾的 <code>Base URL</code>、你的 <code>sk-...</code> 密钥与上方选中的 <code>Model ID</code>。</li>
-                <li>若用 <code>GLM-5.3</code>，请确保思考开关保持开启（不可传关闭思考参数）；若用 CLI 模式，直接复制下方环境变量即可。</li>
+                <li>打开 DeepSeek Harness → <strong>设置 › 模型</strong> → 点 <strong>「添加模型提供商」</strong>；在「添加方式」里选 <strong>「自定义模型 API」</strong>（不是「第三方模型提供商」）。</li>
+                <li>依次填写：<strong>Provider ID</strong> 填 <code>hfut-ai4s</code>（必须小写字母开头，只用小写字母、数字和短横线）；<strong>显示名称</strong> 随意（如 <code>合肥工业大学 AI4S</code>）；<strong>API 协议</strong> 选 <strong>OpenAI Chat Completions</strong>；<strong>API 地址</strong> 填下方带 <code>/v1</code> 的地址；<strong>API 密钥</strong> 填学校 <code>sk-…</code> 密钥。</li>
+                <li>点 <strong>「添加模型」</strong>：<strong>模型 ID</strong> 填下方模型 ID（大小写一致）；<strong>上下文窗口</strong>、<strong>最大输出 token 数</strong> 填下方数值；展开 <strong>「模型选项」</strong>，<strong>输入类型</strong> 勾「文本」，下方写着可传图的再勾「图片」；<strong>推理等级</strong> 按下方列表，把「档位」和「API 参数值」逐行填成同名。</li>
+                <li>点 <strong>「创建提供商」</strong>。想再加其它学校模型，回到这个提供商点「编辑」重复第 3 步，不用再建提供商。</li>
+                <li>回到对话窗口，在模型选择器里选刚添加的模型——Harness 会把它记为新会话的默认模型（连同推理等级）。</li>
               </ol>
+              <div class="pitfall-callout is-info">
+                <strong>两个小提示：</strong>「获取可用模型」可以从助手拉取列表再勾选，但拉下来的模型不带上下文、输出上限和推理等级，仍要按下方数值补填。如果你在 <code>~/.dsh/.env</code> 里配置过 <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code>，请再加一行 <code>NO_PROXY=127.0.0.1,localhost</code>，避免本机地址被转给代理。
+              </div>
               <div class="well-stack">
                 <div class="well-copy-bar">
                   <span class="well-k">Provider ID</span>
@@ -587,15 +617,15 @@ codex</code></pre>
                   </span>
                 </div>
                 <div class="well-copy-bar">
-                  <span class="well-k">Base URL</span>
+                  <span class="well-k">API 地址</span>
                   <code class="well-v" id="dshBaseUrl">http://127.0.0.1:8787/v1</code>
                   <span class="copy-wrap">
-                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshBaseUrl" aria-label="复制 DeepSeek Harness Base URL">复制</button>
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshBaseUrl" aria-label="复制 DeepSeek Harness API 地址">复制</button>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
                 <div class="well-copy-bar">
-                  <span class="well-k">Model ID</span>
+                  <span class="well-k">模型 ID</span>
                   <code class="well-v" id="dshModelId">DeepSeek-V4.1-Flash</code>
                   <span class="copy-wrap">
                     <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshModelId" aria-label="复制模型 ID">复制</button>
@@ -603,25 +633,43 @@ codex</code></pre>
                   </span>
                 </div>
                 <div class="well-copy-bar">
-                  <span class="well-k">API Key</span>
+                  <span class="well-k">API 密钥</span>
                   <code class="well-v key-mask-val">尚未保存密钥</code>
                   <span class="copy-wrap">
                     <button type="button" class="pill pill-white pill-sm copy-key-btn">复制密钥</button>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
-              </div>
-              <div class="snippet-block">
-                <span class="snippet-label" id="dshEnvLabel">CLI 环境变量快捷方式</span>
-                <div class="dark-code-wrap">
-                  <pre><code id="dshEnvSnippet">$env:OPENAI_BASE_URL="http://127.0.0.1:8787/v1"
-$env:OPENAI_API_KEY="粘贴你的sk密钥"</code></pre>
-                  <span class="copy-wrap code-copy">
-                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshEnvSnippet" aria-label="复制环境变量">复制</button>
+                <div class="well-copy-bar">
+                  <span class="well-k">上下文窗口</span>
+                  <code class="well-v" id="dshContextWindow">131072</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshContextWindow" aria-label="复制上下文窗口数值">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">最大输出 token 数</span>
+                  <code class="well-v" id="dshMaxTokens">65536</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshMaxTokens" aria-label="复制最大输出 token 数">复制</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">输入类型</span>
+                  <code class="well-v" id="dshInputTypes">文本 + 图片</code>
+                </div>
+                <div class="well-copy-bar">
+                  <span class="well-k">推理等级（档位 = API 参数值）</span>
+                  <code class="well-v" id="dshEfforts">low / high / max</code>
+                  <span class="copy-wrap">
+                    <button type="button" class="pill pill-white pill-sm copy-btn" command="--copy" commandfor="dshEfforts" aria-label="复制推理等级">复制</button>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
               </div>
+              <p class="spec-footnote">在顶部切换模型，以上四项数值会跟着变。界面保存后的配置写在 Harness 用户数据目录（<code>C:\Users\你的用户名\.dsh\</code>）下的 <code>cordis.patch.yml</code> 里，API 密钥由 Harness 单独保存、不会写进这个文件；一般不需要手动改它。</p>
             </article>
           </div>
 
