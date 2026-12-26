@@ -11,6 +11,22 @@ permissions:
   contents: write
 
 jobs:
+  test-desktop:
+    name: Offline desktop tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: desktop-tests
+      - name: Test proxy, session and embedded model
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --locked --lib
+
   build-macos:
     name: Build macOS (${{ matrix.label }})
     runs-on: macos-latest
@@ -91,7 +107,10 @@ jobs:
         shell: pwsh
         run: |
           Set-Location src-tauri
-          cargo build --release --features tauri/custom-protocol
+          cargo build --locked --release --features tauri/custom-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $size = (Get-Item target/release/hfut-ai-proxy.exe).Length
+          "Windows x64 · $size bytes" >> $env:GITHUB_STEP_SUMMARY
           New-Item -ItemType Directory -Path ../release-out -Force | Out-Null
           Copy-Item target/release/hfut-ai-proxy.exe "../release-out/合肥工业大学AI4S使用助手-Windows-x64.exe" -Force
 
@@ -103,7 +122,7 @@ jobs:
 
   publish-desktop-release:
     if: startsWith(github.ref, 'refs/tags/desktop-v') || startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, test-desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Download desktop artifacts

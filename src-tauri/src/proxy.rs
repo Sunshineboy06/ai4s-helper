@@ -377,6 +377,33 @@ async fn proxy_compat_handler(State(ctx): State<ProxyCtx>, req: Request) -> Resp
     forward_request(ctx, req, path_and_query).await
 }
 
+fn retryable_transport(method: &Method, connect: bool, transport: bool, timeout: bool) -> bool {
+    !timeout && (connect || (transport && (method == Method::GET || method == Method::HEAD)))
+}
+
+enum InspectedBody {
+    Small(Vec<u8>),
+    Passthrough(Body),
+}
+
+// Statistics are optional. Once the inspection budget is reached, replay the
+// buffered prefix exactly once and let the client drive the rest of the stream.
+async fn inspect_body(
+    mut stream: impl Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send + Unpin + 'static,
+    limit: usize,
+) -> Result<InspectedBody, reqwest::Error> {
+    let mut prefix = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk?;
+        if bytes.len() > limit - prefix.len() {
+            let first = futures_util::stream::iter([Ok(axum::body::Bytes::from(prefix)), Ok(bytes)]);
+            return Ok(InspectedBody::Passthrough(Body::from_stream(first.chain(stream))));
+        }
+        prefix.extend_from_slice(&bytes);
+    }
+    Ok(InspectedBody::Small(prefix))
+}
+
 async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> Response {
     let started = Instant::now();
     let method = req.method().clone();
@@ -459,7 +486,7 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         None
     };
 
-    // Send with 1 automatic retry if a stale keep-alive socket to WrdVPN was reset mid-reuse
+    // Never replay a generation after an ambiguous write or response failure.
     let mut attempt = 0u8;
     let upstream_resp = loop {
         attempt += 1;
@@ -490,22 +517,28 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
 
         match builder.send().await {
             Ok(r) => break r,
-            Err(e) if attempt == 1 && (e.is_connect() || e.is_request() || e.is_body()) => {
+            Err(e) if attempt == 1 && retryable_transport(
+                &method, e.is_connect(), e.is_request() || e.is_body(), e.is_timeout(),
+            ) => {
                 tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                 continue;
             }
             Err(e) => {
+                let timeout = e.is_timeout();
                 let elapsed = started.elapsed().as_millis() as u64;
                 ctx.state
                     .push_log(
                         method.as_str(),
                         &display_path,
-                        502,
+                        if timeout { 504 } else { 502 },
                         elapsed,
-                        "连接 WebVPN 失败",
+                        if timeout { "等待上游超时" } else { "连接 WebVPN 失败" },
                     )
                     .await;
                 emit_status(&ctx.app, &ctx.state).await;
+                if timeout {
+                    return json_error(StatusCode::GATEWAY_TIMEOUT, "等待上游响应超时", "upstream_timeout");
+                }
                 return json_error(
                     StatusCode::BAD_GATEWAY,
                     &format!("连接合工大 WebVPN 失败，请检查网络连接后重试: {e}"),
@@ -685,10 +718,13 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         };
         let sanitized = SseSanitizerStream::with_telemetry(upstream_resp.bytes_stream(), telemetry);
         Body::from_stream(sanitized)
+    } else if upstream_resp.content_length().is_some_and(|n| n > 2 * 1024 * 1024) {
+        Body::from_stream(upstream_resp.bytes_stream())
     } else if !(200..300).contains(&status_u16) {
         // Capture compact upstream error body for actionable troubleshooting logs, while forwarding verbatim
-        match upstream_resp.bytes().await {
-            Ok(bytes) => {
+        match inspect_body(upstream_resp.bytes_stream(), 64 * 1024).await {
+            Ok(InspectedBody::Passthrough(body)) => body,
+            Ok(InspectedBody::Small(bytes)) => {
                 let total_ms = started.elapsed().as_millis() as u64;
                 let detail = extract_error_summary(&bytes, status_u16);
                 ctx.state
@@ -717,9 +753,9 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
             }
         }
     } else if is_json && is_inference_path(&display_path) {
-        // Non-streaming inference JSON is compact; read once to extract usage & speed cleanly
-        match upstream_resp.bytes().await {
-            Ok(bytes) => {
+        match inspect_body(upstream_resp.bytes_stream(), 2 * 1024 * 1024).await {
+            Ok(InspectedBody::Passthrough(body)) => body,
+            Ok(InspectedBody::Small(bytes)) => {
                 let total_ms = started.elapsed().as_millis() as u64;
                 if let Some(metrics) = extract_non_stream_metrics(
                     &bytes,
@@ -968,13 +1004,16 @@ impl StreamTelemetry {
     }
 }
 
+const MAX_SSE_EVENT: usize = 16 * 1024 * 1024;
+
 /// Zero-latency SSE frame sanitizer that shields strict clients (WorkBuddy, Codex, Claude Code,
 /// OpenAI SDK) from WrdVPN truncating the trailing SSE JSON chunk or dropping `data: [DONE]`,
 /// while strictly NOT masking mid-stream disconnects as fake `finish_reason: "stop"`.
 struct SseSanitizerStream<S> {
     inner: Pin<Box<S>>,
     buf: Vec<u8>,
-    pending_out: Vec<axum::body::Bytes>,
+    scan_from: usize,
+    pending_out: std::collections::VecDeque<axum::body::Bytes>,
     pending_err: Option<std::io::Error>,
     upstream_done: bool,
     finalized: bool,
@@ -1039,7 +1078,8 @@ where
         Self {
             inner: Box::pin(inner),
             buf: Vec::with_capacity(4096),
-            pending_out: Vec::new(),
+            scan_from: 0,
+            pending_out: std::collections::VecDeque::new(),
             pending_err: None,
             upstream_done: false,
             finalized: false,
@@ -1069,13 +1109,44 @@ where
     }
 
     fn drain_complete_events(&mut self) {
-        while let Some((end_idx, sep_len)) = find_sse_event_boundary(&self.buf) {
-            let raw_event = self.buf[..end_idx].to_vec();
-            self.buf.drain(..end_idx + sep_len);
-            if let Some(clean) = self.process_sse_event(&raw_event) {
-                self.pending_out.push(axum::body::Bytes::from(clean));
+        // Retain up to three bytes of overlap for a split CRLF/CRLF separator.
+        // Move the remainder once per batch, never once per event.
+        let mut buf = std::mem::take(&mut self.buf);
+        let mut start = 0;
+        let mut scan = self.scan_from;
+        while let Some((offset, width)) = find_sse_event_boundary(&buf[scan..]) {
+            let end = scan + offset;
+            if end - start > MAX_SSE_EVENT {
+                self.reject_oversized_event();
+                return;
             }
+            if let Some(clean) = self.process_sse_event(&buf[start..end]) {
+                self.pending_out.push_back(clean.into());
+            }
+            start = end + width;
+            scan = start;
         }
+        if buf.len() - start > MAX_SSE_EVENT + 3 {
+            self.reject_oversized_event();
+            return;
+        }
+        buf.drain(..start);
+        self.scan_from = buf.len().saturating_sub(3);
+        if buf.capacity() > 512 * 1024 && buf.len() < 65536 {
+            buf.shrink_to(65536);
+        }
+        self.buf = buf;
+    }
+
+    fn reject_oversized_event(&mut self) {
+        self.upstream_done = true;
+        self.finalized = true;
+        let message = "单个 SSE 事件超过 16 MiB，已停止接收";
+        if let Some(tel) = self.telemetry.as_mut() {
+            tel.flush_with_outcome("流事件过大".into(), "event_too_large".into(),
+                "异常中断".into(), Some(message.into()));
+        }
+        self.pending_err = Some(std::io::Error::new(std::io::ErrorKind::InvalidData, message));
     }
 
     fn has_explicit_completion(&self) -> bool {
@@ -1090,6 +1161,10 @@ where
         if self.finalized {
             return;
         }
+        if self.buf.len() > MAX_SSE_EVENT {
+            self.reject_oversized_event();
+            return;
+        }
         self.finalized = true;
 
         // Process any trailing unterminated buffer (this is where WrdVPN truncates the last chunk)
@@ -1097,7 +1172,7 @@ where
         if had_trailing_partial {
             let trailing = std::mem::take(&mut self.buf);
             if let Some(clean) = self.process_sse_event(&trailing) {
-                self.pending_out.push(axum::body::Bytes::from(clean));
+                self.pending_out.push_back(axum::body::Bytes::from(clean));
             }
         }
 
@@ -1166,7 +1241,7 @@ where
                 let close_block = format!(
                     "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{idx}}}\n\n"
                 );
-                self.pending_out.push(axum::body::Bytes::from(close_block));
+                self.pending_out.push_back(axum::body::Bytes::from(close_block));
                 self.repaired_truncation = true;
             }
             if !self.saw_anthropic_message_delta {
@@ -1178,7 +1253,7 @@ where
                 let delta_ev = format!(
                     "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{stop_reason}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":0}}}}\n\n"
                 );
-                self.pending_out.push(axum::body::Bytes::from(delta_ev));
+                self.pending_out.push_back(axum::body::Bytes::from(delta_ev));
                 self.saw_anthropic_message_delta = true;
                 self.repaired_truncation = true;
                 if self.observed_finish_reason.is_none() {
@@ -1187,7 +1262,7 @@ where
             }
             if !self.saw_anthropic_stop {
                 let stop_ev = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-                self.pending_out.push(axum::body::Bytes::from(stop_ev));
+                self.pending_out.push_back(axum::body::Bytes::from(stop_ev));
                 self.saw_anthropic_stop = true;
                 self.repaired_truncation = true;
             }
@@ -1212,7 +1287,7 @@ where
                     }]
                 });
                 let frame = format!("data: {synth}\n\n");
-                self.pending_out.push(axum::body::Bytes::from(frame));
+                self.pending_out.push_back(axum::body::Bytes::from(frame));
                 self.saw_finish_reason = true;
                 self.repaired_truncation = true;
                 if self.observed_finish_reason.is_none() {
@@ -1221,7 +1296,7 @@ where
             }
             if !self.saw_done_marker {
                 self.pending_out
-                    .push(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
+                    .push_back(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
                 self.saw_done_marker = true;
                 self.repaired_truncation = true;
             }
@@ -1628,8 +1703,8 @@ where
         let this = self.get_mut();
 
         loop {
-            if !this.pending_out.is_empty() {
-                return Poll::Ready(Some(Ok(this.pending_out.remove(0))));
+            if let Some(frame) = this.pending_out.pop_front() {
+                return Poll::Ready(Some(Ok(frame)));
             }
             if let Some(err) = this.pending_err.take() {
                 return Poll::Ready(Some(Err(err)));
@@ -1700,9 +1775,13 @@ fn extract_model_from_request_body(body: &[u8]) -> Option<String> {
     if body.is_empty() || body.len() > 2 * 1024 * 1024 {
         return None;
     }
-    serde_json::from_slice::<serde_json::Value>(body)
+    #[derive(serde::Deserialize)]
+    struct RequestModel {
+        model: String,
+    }
+    serde_json::from_slice::<RequestModel>(body)
         .ok()
-        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        .map(|v| v.model)
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -1948,6 +2027,41 @@ fn find_sse_event_boundary(buf: &[u8]) -> Option<(usize, usize)> {
 mod sse_tests {
     use super::*;
     use futures_util::stream;
+
+    #[test]
+    fn never_replay_ambiguous_generation() {
+        assert!(!retryable_transport(&Method::POST, false, true, false));
+        assert!(!retryable_transport(&Method::POST, true, true, true));
+        assert!(retryable_transport(&Method::POST, true, true, false));
+        assert!(retryable_transport(&Method::GET, false, true, false));
+    }
+
+    #[tokio::test]
+    async fn large_response_preserves_prefix_and_tail() {
+        let chunks = [b"abc", b"def", b"ghi"].map(|b| Ok(axum::body::Bytes::from_static(b)));
+        let result = inspect_body(stream::iter(chunks), 4).await.unwrap();
+        let InspectedBody::Passthrough(body) = result else { panic!("expected streaming") };
+        assert_eq!(&axum::body::to_bytes(body, 9).await.unwrap()[..], b"abcdefghi");
+    }
+
+    #[tokio::test]
+    async fn sse_handles_split_crlf_and_batched_events_in_order() {
+        let chunks = [": one\r", "\n", "\r", "\n: two\n\n: three\n\n"]
+            .map(|s| Ok(axum::body::Bytes::from_static(s.as_bytes())));
+        let mut output = SseSanitizerStream::new(stream::iter(chunks));
+        for expected in [": one\n\n", ": two\n\n", ": three\n\n"] {
+            assert_eq!(output.next().await.unwrap().unwrap().as_ref(), expected.as_bytes());
+        }
+        assert!(output.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn oversized_event_fails_without_fake_completion() {
+        let bytes = axum::body::Bytes::from(vec![b'x'; MAX_SSE_EVENT + 4]);
+        let mut output = SseSanitizerStream::new(stream::iter([Ok(bytes)]));
+        assert_eq!(output.next().await.unwrap().unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert!(output.next().await.is_none());
+    }
 
     #[tokio::test]
     async fn repairs_wrdvpn_truncated_trailing_sse_chunk() {

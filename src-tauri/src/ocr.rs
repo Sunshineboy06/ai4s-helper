@@ -7,11 +7,31 @@
 //!
 //! Inference is pure Rust (tract), so recognition works fully offline.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex, OnceLock};
 use tract_onnx::prelude::*;
 
-const MODEL_BYTES: &[u8] = include_bytes!("../models/captcha/kaptcha.onnx");
+const MODEL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.z"));
+
+fn unpack_model() -> std::io::Result<Vec<u8>> {
+    let mut decoder = flate2::read::ZlibDecoder::new(MODEL_BYTES);
+    let size = env!("MODEL_SIZE").parse::<usize>().expect("build-time model length");
+    let mut model = vec![0; size];
+    let mut block = vec![0; 16384];
+    for lane in 0..4 {
+        for chunk in model[lane..].chunks_mut(block.len() * 4) {
+            let data = &mut block[..chunk.len().div_ceil(4)];
+            decoder.read_exact(data)?;
+            for (dst, src) in chunk.iter_mut().step_by(4).zip(data.iter()) {
+                *dst = *src;
+            }
+        }
+    }
+    if decoder.read(&mut [0])? != 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "model length mismatch"));
+    }
+    Ok(model)
+}
 const CHARSET_JSON: &str = include_str!("../models/captcha/charset.json");
 
 /// Kaptcha's default character set (see Kaptcha `Config`). The HFUT captcha
@@ -49,9 +69,13 @@ fn init_engine() -> Result<Mutex<Engine>, String> {
         return Err("OCR 字符集与模型不匹配".to_string());
     }
 
-    let model = tract_onnx::onnx()
-        .model_for_read(&mut Cursor::new(MODEL_BYTES))
-        .map_err(|e| format!("解析 OCR 模型失败: {e}"))?
+    let model = {
+        let bytes = unpack_model().map_err(|e| format!("解压 OCR 模型失败: {e}"))?;
+        tract_onnx::onnx()
+            .model_for_read(&mut Cursor::new(bytes))
+            .map_err(|e| format!("解析 OCR 模型失败: {e}"))?
+    };
+    let model = model
         .into_optimized()
         .map_err(|e| format!("优化 OCR 模型失败: {e}"))?
         .into_runnable()
@@ -246,6 +270,11 @@ pub fn recognize(image_bytes: &[u8]) -> Result<OcrResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_model_is_byte_identical() {
+        assert_eq!(unpack_model().unwrap().as_slice(), include_bytes!("../models/captcha/kaptcha.onnx").as_slice());
+    }
 
     #[test]
     fn recognises_bundled_examples() {

@@ -961,9 +961,12 @@ function makeKpiCell(label, value, sub, valClass = "", subClass = "") {
   return box;
 }
 
+const logCards = new Map();
 function renderLogs(logs) {
-  el.logList.textContent = "";
   if (!logs.length) {
+    if (!logCards.size && el.logList.firstElementChild?.classList.contains("empty-log")) return;
+    logCards.clear();
+    el.logList.textContent = "";
     const empty = document.createElement("div");
     empty.className = "glass-card empty-log";
     empty.textContent = "还没有转发记录。在客户端发出一句话后，这里会实时展示每一条请求的流速、输入输出与结束诊断。";
@@ -971,8 +974,23 @@ function renderLogs(logs) {
     return;
   }
 
-  const frag = document.createDocumentFragment();
+  if (!logCards.size) el.logList.textContent = "";
+  const visibleIds = new Set(logs.map(item => item.id));
+  for (const [id, entry] of logCards) {
+    if (!visibleIds.has(id)) {
+      entry.card.remove();
+      logCards.delete(id);
+    }
+  }
+  let cursor = el.logList.firstElementChild;
   for (const item of logs) {
+    const key = JSON.stringify(item);
+    const cached = logCards.get(item.id);
+    if (cached?.key === key) {
+      if (cached.card !== cursor) el.logList.insertBefore(cached.card, cursor);
+      cursor = cached.card.nextElementSibling;
+      continue;
+    }
     const tone = resolveLogTone(item);
     const card = document.createElement("article");
     card.className = `glass-card log-entry ${tone}`;
@@ -1167,9 +1185,15 @@ function renderLogs(logs) {
       card.append(diag);
     }
 
-    frag.append(card);
+    if (cached?.card === cursor) {
+      cursor.replaceWith(card);
+    } else {
+      cached?.card.remove();
+      el.logList.insertBefore(card, cursor);
+    }
+    logCards.set(item.id, { key, card });
+    cursor = card.nextElementSibling;
   }
-  el.logList.append(frag);
 }
 
 // ---- Copy Button (Invoker Commands + fallback) ----

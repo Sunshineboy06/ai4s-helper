@@ -10,9 +10,11 @@ name = "hfut_ai_proxy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+flate2 = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+flate2 = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

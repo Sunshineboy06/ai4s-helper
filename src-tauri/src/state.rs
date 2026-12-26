@@ -208,6 +208,8 @@ impl SharedState {
             .tcp_keepalive(std::time::Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
+            // Reset after each read. Active long generations have no total deadline.
+            .read_timeout(std::time::Duration::from_secs(300))
             .pool_idle_timeout(std::time::Duration::from_secs(20))
             .pool_max_idle_per_host(4)
             .build()
