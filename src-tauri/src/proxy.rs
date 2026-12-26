@@ -890,7 +890,7 @@ impl StreamTelemetry {
                 }
             });
         let tokens_estimated = !has_exact_usage && (input_tokens.is_some() || output_tokens.is_some());
-        let tps = compute_tokens_per_sec(output_tokens, total_ms, ttft_ms, self.upstream_tpot_ms);
+        let tps = compute_tokens_per_sec(output_tokens, total_ms, ttft_ms, self.upstream_tpot_ms, self.chunk_count);
         let model = self
             .response_model
             .clone()
@@ -1968,7 +1968,7 @@ fn extract_non_stream_metrics(
         .unwrap_or("stop")
         .to_string();
     let (finish_label, _, err_detail) = describe_finish_reason(&finish_raw, 0, 1, 0);
-    let tps = compute_tokens_per_sec(output_tokens, total_ms, None, upstream_tpot);
+    let tps = compute_tokens_per_sec(output_tokens, total_ms, None, upstream_tpot, 0);
 
     Some(LogMetricsUpdate {
         duration_ms: total_ms,
@@ -1989,16 +1989,22 @@ fn extract_non_stream_metrics(
     })
 }
 
+/// Tokens per second between the first and the last content chunk.
+/// `content_chunks` is how many stream chunks carried output.
 fn compute_tokens_per_sec(
     output_tokens: Option<u64>,
     total_ms: u64,
     ttft_ms: Option<u64>,
     upstream_tpot_ms: Option<f64>,
+    content_chunks: u64,
 ) -> Option<f64> {
     if let Some(out) = output_tokens {
         if out > 0 {
+            // A single chunk leaves no window after the first token: dividing
+            // by the few milliseconds left reports absurd speeds. Fall back to
+            // the whole request, exactly like a non-streamed response.
             let gen_ms = match ttft_ms {
-                Some(t) if total_ms > t + 5 => total_ms - t,
+                Some(t) if content_chunks > 1 && total_ms > t + 5 => total_ms - t,
                 _ => total_ms.max(1),
             };
             let raw = (out as f64) / (gen_ms as f64 / 1000.0);
@@ -2236,10 +2242,21 @@ mod sse_tests {
         assert_eq!(extract_u64_json_field(truncated, "reasoning_tokens"), Some(25));
         assert_eq!(extract_u64_json_field(truncated, "time_to_first_token_ms"), Some(350));
 
-        let speed = compute_tokens_per_sec(Some(37), 1350, Some(350), None).unwrap();
+        let speed = compute_tokens_per_sec(Some(37), 1350, Some(350), None, 40).unwrap();
         assert!((speed - 37.0).abs() < 0.01);
-        let speed_tpot = compute_tokens_per_sec(None, 1350, Some(350), Some(20.0)).unwrap();
+        let speed_tpot = compute_tokens_per_sec(None, 1350, Some(350), Some(20.0), 0).unwrap();
         assert!((speed_tpot - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn single_frame_stream_reports_speed_over_the_whole_request() {
+        // A tool call that arrived in one frame after 2.76 s used to be
+        // divided by the 31 ms left after "first token": about 10,000 tok/s.
+        let burst = compute_tokens_per_sec(Some(313), 2791, Some(2760), None, 1).unwrap();
+        assert!((burst - 112.1).abs() < 0.1);
+        // Genuinely streamed output keeps the first-to-last-token window.
+        let streamed = compute_tokens_per_sec(Some(313), 2791, Some(2760), None, 40).unwrap();
+        assert!(streamed > 10000.0);
     }
 
     #[tokio::test]
