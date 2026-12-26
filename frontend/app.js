@@ -467,8 +467,15 @@ const mainNav = bindTabGroup(".nav-list [role='tab']", ".main-canvas > [role='ta
 });
 bindTabGroup(".seg-tabs [role='tab']", "#view-guides [role='tabpanel']");
 
+let guidePillsKey = "";
 function renderGuideModelPills() {
   if (!el.guideModelPills) return;
+  // Status events arrive several times per second while streaming. Rebuilding
+  // the pills each time would drop focus and swallow clicks, so only rebuild
+  // when the model list, selection or verified set actually changes.
+  const key = JSON.stringify([availableGuideModels, selectedGuideModel, [...verifiedModelsSet]]);
+  if (key === guidePillsKey) return;
+  guidePillsKey = key;
   el.guideModelPills.textContent = "";
   for (const modelId of availableGuideModels) {
     const btn = document.createElement("button");
@@ -496,7 +503,10 @@ function renderGuideModelPills() {
   }
 }
 
+let specPanelModel = null;
 function renderModelSpecPanel(modelId) {
+  if (modelId === specPanelModel) return;
+  specPanelModel = modelId;
   const spec = MODEL_SPECS[modelId] || {
     role: "学校 AI4S 平台模型",
     context: "以平台配置为准",
@@ -586,6 +596,7 @@ function renderModelSpecPanel(modelId) {
   }
 }
 
+let guideSnippetsKey = "";
 function renderGuideSnippets(snap) {
   const port = snap.port || 8787;
   const origin = `http://127.0.0.1:${port}`;
@@ -593,6 +604,11 @@ function renderGuideSnippets(snap) {
   const activeModel = selectedGuideModel || snap.synced_default_model || PLATFORM_MODELS[0];
   const activeSpec = MODEL_SPECS[activeModel];
   const displayKey = snap.has_api_key ? (snap.api_key_preview || "sk-••••") : KEY_PLACEHOLDER;
+
+  // Every snippet below depends on these three values only.
+  const key = JSON.stringify([port, activeModel, displayKey]);
+  if (key === guideSnippetsKey) return;
+  guideSnippetsKey = key;
 
   renderModelSpecPanel(activeModel);
 
