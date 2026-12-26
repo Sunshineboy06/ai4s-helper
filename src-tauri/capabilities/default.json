@@ -4,6 +4,28 @@
   "description": "Default capability for main window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "allow-get-status",
+    "allow-open-login-window",
+    "allow-ocr-captcha",
+    "allow-remember-cas-credentials",
+    "allow-report-login-state",
+    "allow-open-platform-window",
+    "allow-open-external-url",
+    "allow-check-update",
+    "allow-create-desktop-shortcut",
+    "allow-set-manual-cookie",
+    "allow-check-session-now",
+    "allow-test-api-key",
+    "allow-test-saved-api-key",
+    "allow-get-saved-api-key",
+    "allow-mark-shortcut-prompted",
+    "allow-set-remember-cas",
+    "allow-save-cas-credentials",
+    "allow-clear-cas-credentials",
+    "allow-clear-synced-key",
+    "allow-update-settings",
+    "allow-logout-session",
+    "allow-clear-logs"
   ]
 }

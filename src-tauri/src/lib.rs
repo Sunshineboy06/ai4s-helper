@@ -37,6 +37,85 @@ pub struct UpdateSettingsInput {
     pub upstream_url: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct OcrCaptchaResult {
+    pub text: String,
+    pub confidence: f64,
+}
+
+/// OCR command used by the injected login-window script. Calling through
+/// Tauri IPC avoids browser-side mixed-content / local-network restrictions
+/// that can block fetch() from the HTTPS CAS page to http://127.0.0.1.
+#[tauri::command]
+async fn ocr_captcha(
+    nonce: String,
+    image: String,
+    state: State<'_, SharedState>,
+) -> Result<OcrCaptchaResult, String> {
+    if !state.is_login_capture_nonce_valid(&nonce).await {
+        return Err("登录会话已失效，请重试".to_string());
+    }
+    let image_b64 = image
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(',').map(|(_, b64)| b64))
+        .unwrap_or(image.as_str());
+    use base64::Engine as _;
+    let image_bytes = base64::engine::general_purpose::STANDARD
+        .decode(image_b64)
+        .map_err(|_| "验证码图片编码无效".to_string())?;
+    if image_bytes.is_empty() || image_bytes.len() > 128 * 1024 {
+        return Err("验证码图片大小异常".to_string());
+    }
+    let result = tokio::task::spawn_blocking(move || crate::ocr::recognize(&image_bytes))
+        .await
+        .map_err(|e| format!("OCR 任务失败: {e}"))??;
+    Ok(OcrCaptchaResult {
+        text: result.text,
+        confidence: result.confidence,
+    })
+}
+
+/// Stage the username/password typed on the official CAS page so the main
+/// process can encrypt and persist them after a successful login.
+#[tauri::command]
+async fn remember_cas_credentials(
+    nonce: String,
+    username: String,
+    password: String,
+    state: State<'_, SharedState>,
+) -> Result<(), String> {
+    if state
+        .stage_cas_credentials_if_nonce_matches(&nonce, username, password)
+        .await
+    {
+        Ok(())
+    } else {
+        Err("未能保存登录凭据".to_string())
+    }
+}
+
+/// Let the login script ask the host to show the official login window when
+/// automatic login cannot finish (2FA, changed password, repeated OCR misses).
+#[tauri::command]
+async fn report_login_state(
+    nonce: String,
+    state: String,
+    app: AppHandle,
+    shared: State<'_, SharedState>,
+) -> Result<(), String> {
+    if !shared.is_login_capture_nonce_valid(&nonce).await {
+        return Err("登录会话已失效".to_string());
+    }
+    if state == "need_manual" {
+        if let Some(win) = app.get_webview_window(LOGIN_WIN_LABEL) {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn get_status(state: State<'_, SharedState>) -> Result<StatusSnapshot, String> {
     Ok(state.snapshot().await)
@@ -1088,6 +1167,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             open_login_window,
+            ocr_captcha,
+            remember_cas_credentials,
+            report_login_state,
             open_platform_window,
             open_external_url,
             check_update,

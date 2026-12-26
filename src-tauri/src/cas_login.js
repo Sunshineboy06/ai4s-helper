@@ -80,6 +80,28 @@
       }
     }
 
+    function tauriInvoke(cmd, args) {
+      try {
+        const core = window.__TAURI__ && window.__TAURI__.core;
+        if (core && typeof core.invoke === 'function') return core.invoke(cmd, args);
+        const internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.invoke === 'function') {
+          return internals.invoke(cmd, args);
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function invokeQuietly(cmd, args) {
+      try {
+        const pending = tauriInvoke(cmd, args);
+        if (pending && typeof pending.then === 'function') pending.catch(() => {});
+        return !!(pending && typeof pending.then === 'function');
+      } catch (_) {
+        return false;
+      }
+    }
+
     function isVisible(el) {
       if (!el) return false;
       const rect = el.getBoundingClientRect();
@@ -162,6 +184,7 @@
     }
 
     let lastSent = '';
+    let lastOcrInfo = '';
 
     function reportCredentials() {
       if (!CAPTURE_ENABLED) return;
@@ -172,6 +195,15 @@
       const sig = u + '\0' + p;
       if (sig === lastSent) return;
       lastSent = sig;
+      if (
+        invokeQuietly('remember_cas_credentials', {
+          nonce: CAPTURE_NONCE,
+          username: u,
+          password: p,
+        })
+      ) {
+        return;
+      }
       const body = JSON.stringify({ nonce: CAPTURE_NONCE, username: u, password: p });
       try {
         fetch(CAPTURE_URL, {
@@ -186,6 +218,15 @@
 
     function reportNeedManual(reason) {
       if (!CAPTURE_ENABLED) return;
+      if (
+        invokeQuietly('report_login_state', {
+          nonce: CAPTURE_NONCE,
+          state: 'need_manual',
+          reason: reason || 'unknown',
+        })
+      ) {
+        return;
+      }
       try {
         fetch(REPORT_URL, {
           method: 'POST',
@@ -215,7 +256,9 @@
         redirect_loop: '自动跳转统一认证未成功，请点击页面上的统一认证登录。',
         error: '自动登录出现异常，请手动完成登录。',
       };
-      showBanner(messages[reason] || messages.error, true);
+      const detail =
+        reason === 'ocr_failed' && lastOcrInfo ? '（' + lastOcrInfo + '）' : '';
+      showBanner((messages[reason] || messages.error) + detail, true);
       reportNeedManual(reason);
     }
 
@@ -297,14 +340,14 @@
         const img = findCaptchaImg();
         if (img && img.complete && img.naturalWidth > 0) {
           const src = img.currentSrc || img.src || '';
-          if (src.includes('time=')) {
-            if (src === lastSrc) {
-              stable += 1;
-              if (stable >= 2) return img;
-            } else {
-              lastSrc = src;
-              stable = 0;
-            }
+          if (src === lastSrc) {
+            stable += 1;
+          } else {
+            lastSrc = src;
+            stable = 0;
+          }
+          if (stable >= 2 && (src.includes('time=') || Date.now() - started > 1200)) {
+            return img;
           }
         }
         await wait(200);
@@ -337,22 +380,60 @@
       return null;
     }
 
+    function acceptOcrData(data, source) {
+      if (!data || typeof data.text !== 'string') {
+        lastOcrInfo = source + ': 响应无效';
+        return null;
+      }
+      if (data.ok === false) {
+        lastOcrInfo = source + ': ' + (data.error || 'OCR 失败');
+        return null;
+      }
+      const text = data.text.trim().toLowerCase();
+      const confidence = Number(data.confidence) || 0;
+      lastOcrInfo = source + ': ' + text + ' / ' + confidence.toFixed(2);
+      if (!/^[a-z0-9]{4}$/.test(text)) return null;
+      if (confidence < 0.5) return null;
+      return text;
+    }
+
     async function solveCaptcha(img) {
-      if (!img || !img.complete || img.naturalWidth <= 0) return null;
+      if (!img || !img.complete || img.naturalWidth <= 0) {
+        lastOcrInfo = '验证码图片未加载';
+        return null;
+      }
+      lastOcrInfo = '';
       let dataUrl = '';
       try {
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth;
         canvas.height = img.naturalHeight;
         const ctx = canvas.getContext('2d');
-        if (!ctx) return null;
+        if (!ctx) {
+          lastOcrInfo = '无法创建画布';
+          return null;
+        }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         dataUrl = canvas.toDataURL('image/png');
-      } catch (_) {
+      } catch (err) {
+        lastOcrInfo = '读取图片失败: ' + String(err);
         return null;
       }
       const base64 = (dataUrl.split(',', 2)[1] || '').trim();
-      if (!base64) return null;
+      if (!base64) {
+        lastOcrInfo = '图片编码为空';
+        return null;
+      }
+      const pending = tauriInvoke('ocr_captcha', { nonce: CAPTURE_NONCE, image: base64 });
+      if (pending && typeof pending.then === 'function') {
+        try {
+          const data = await pending;
+          const code = acceptOcrData(data, 'ipc');
+          if (code) return code;
+        } catch (err) {
+          lastOcrInfo = 'ipc: ' + String(err);
+        }
+      }
       try {
         const response = await fetch(OCR_URL, {
           method: 'POST',
@@ -360,14 +441,14 @@
           headers: { 'Content-Type': 'text/plain' },
           body: JSON.stringify({ nonce: CAPTURE_NONCE, image: base64 }),
         });
-        const data = await response.json();
-        if (!data || !data.ok || typeof data.text !== 'string') return null;
-        const text = data.text.trim().toLowerCase();
-        const confidence = Number(data.confidence) || 0;
-        if (!/^[a-z0-9]{4}$/.test(text)) return null;
-        if (confidence < 0.5) return null;
-        return text;
-      } catch (_) {
+        const data = await response.json().catch(() => null);
+        if (!response.ok && data && data.error) {
+          lastOcrInfo = 'http ' + response.status + ': ' + data.error;
+          return null;
+        }
+        return acceptOcrData(data, 'http');
+      } catch (err) {
+        lastOcrInfo = 'http: ' + String(err);
         return null;
       }
     }
