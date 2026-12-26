@@ -67,6 +67,24 @@ fn sanitize_version(version: &str) -> String {
     }
 }
 
+/// A downloaded package is trusted once it is large enough and starts with the
+/// signature of the platform installer (not an HTML error page).
+fn is_valid_package(size: u64, head: &[u8]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        size > 1024 * 1024 && head.starts_with(b"MZ")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        size > 1024 * 1024 && head.first() != Some(&b'<')
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = head;
+        size > 1024
+    }
+}
+
 /// Download an update package into the app data directory and emit progress
 /// events so the UI can show a percentage while it downloads.
 pub async fn download_update(
@@ -183,24 +201,18 @@ pub async fn download_update(
         .map_err(|e| format!("写入更新文件失败: {e}"))?;
     drop(file);
 
-    let bytes = tokio::fs::read(&temp_path)
-        .await
-        .map_err(|e| format!("读取更新文件失败: {e}"))?;
-    let valid = {
-        #[cfg(target_os = "windows")]
-        {
-            bytes.len() > 1024 * 1024 && bytes.starts_with(b"MZ")
-        }
-        #[cfg(target_os = "macos")]
-        {
-            bytes.len() > 1024 * 1024 && !bytes.starts_with(b"<")
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            bytes.len() > 1024
-        }
+    // Check the file signature without loading the whole package into memory.
+    let (size, head) = {
+        use tokio::io::AsyncReadExt;
+        let mut file = tokio::fs::File::open(&temp_path)
+            .await
+            .map_err(|e| format!("读取更新文件失败: {e}"))?;
+        let mut head = [0u8; 2];
+        let _ = file.read_exact(&mut head).await;
+        let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+        (size, head)
     };
-    if !valid {
+    if !is_valid_package(size, &head) {
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err("下载的文件不是有效的安装包".to_string());
     }
@@ -246,8 +258,9 @@ fn encode_utf16le_base64(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Spawn a detached helper that waits for this process to exit, replaces the
-/// executable with the downloaded one, and relaunches it.
+/// Spawn a detached helper that waits for this process to exit, swaps the
+/// executable with the downloaded one, and relaunches it. The previous
+/// version is kept until the new one has proven that it starts.
 #[cfg(target_os = "windows")]
 fn spawn_windows_installer(new_exe: &Path, current_exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -261,21 +274,46 @@ for ($w = 0; $w -lt 120; $w++) {
   Start-Sleep -Milliseconds 500
 }
 Start-Sleep -Milliseconds 800
-$copied = $false
+# Stage next to the target, then swap it in. A failed or interrupted copy must
+# never leave a half-written file as the installed program.
+$staged = $dst + '.new'
+$backup = $dst + '.bak'
+$expected = (Get-Item -LiteralPath $src).Length
+$installed = $false
 for ($i = 0; $i -lt 80; $i++) {
   try {
-    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
-    $copied = $true
-    break
-  } catch {
-    Start-Sleep -Milliseconds 500
-  }
+    if ((Get-Item -LiteralPath $staged).Length -ne $expected) {
+      Copy-Item -LiteralPath $src -Destination $staged -Force -ErrorAction Stop
+    }
+    if ((Get-Item -LiteralPath $staged).Length -eq $expected) {
+      try {
+        [System.IO.File]::Replace($staged, $dst, $backup)
+      } catch {
+        Copy-Item -LiteralPath $dst -Destination $backup -Force -ErrorAction Stop
+        Move-Item -LiteralPath $staged -Destination $dst -Force -ErrorAction Stop
+      }
+      $installed = $true
+      break
+    }
+  } catch {}
+  Start-Sleep -Milliseconds 500
 }
-if ($copied) {
-  Start-Process -FilePath $dst -WorkingDirectory (Split-Path -LiteralPath $dst)
-} else {
+if (-not $installed) {
+  # Leave the installed program untouched and run the downloaded copy instead.
+  Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
   Start-Process -FilePath $src -WorkingDirectory (Split-Path -LiteralPath $src)
+  exit 0
 }
+$proc = Start-Process -FilePath $dst -WorkingDirectory (Split-Path -LiteralPath $dst) -PassThru
+# A healthy start keeps running. If the new build cannot start or dies right
+# away, put the previous version back and start that one instead.
+Start-Sleep -Seconds 5
+if ((-not $proc -or $proc.HasExited) -and (Test-Path -LiteralPath $backup)) {
+  Copy-Item -LiteralPath $backup -Destination $dst -Force
+  Start-Process -FilePath $dst -WorkingDirectory (Split-Path -LiteralPath $dst)
+}
+Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+exit 0
 "#;
     let script = template
         .replace("__SRC__", &single_quote_ps(&new_exe.to_string_lossy()))
@@ -727,6 +765,13 @@ mod tests {
         assert_eq!(sanitize_version("v1.2.7"), "v1.2.7");
         assert_eq!(sanitize_version("../../etc"), "....etc");
         assert_eq!(sanitize_version(""), "latest");
+    }
+
+    #[test]
+    fn package_signature_is_checked_from_the_header() {
+        assert!(is_valid_package(2 * 1024 * 1024, b"MZ"));
+        assert!(!is_valid_package(1024, b"MZ"));
+        assert!(!is_valid_package(2 * 1024 * 1024, b"<!"));
     }
 
     #[test]
