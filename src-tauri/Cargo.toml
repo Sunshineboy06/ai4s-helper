@@ -1,6 +1,6 @@
 [package]
 name = "hfut-ai-proxy"
-version = "1.2.5"
+version = "1.2.6"
 description = "合肥工业大学 AI4S 大模型校外直连本地代理助手"
 authors = ["HFUT Community"]
 edition = "2021"
@@ -24,6 +24,10 @@ futures-util = "0.3"
 url = "2"
 chrono = "0.4"
 http = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ndarray = "0.17"
+tract-onnx = "0.23.12"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

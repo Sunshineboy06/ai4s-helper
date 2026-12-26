@@ -7,14 +7,17 @@
 | 能力 | Windows 版 | macOS 版（Apple Silicon / Intel） |
 | --- | --- | --- |
 | 内置 WebVPN 登录与 HttpOnly Cookie 提取 | WebView2 原生支持 | WKWebView 原生支持 |
+| 验证码 OCR + 启动自动登录 | 内置 12 MB 离线模型，无需联网识别 | 内置 12 MB 离线模型，无需联网识别 |
 | 账号密码与 `sk-` 密钥本机加密 | Windows DPAPI | macOS 系统钥匙串（Keychain） |
 | 后台运行与自动保活 | 右下角托盘常驻 + 3 分钟保活 | 顶部菜单栏 + 点击 Dock 唤起 + 3 分钟保活 |
 | 核心形态 | 本地代理 + SSE 截断净化 + Learning OS 自动同步 | 本地代理 + SSE 截断净化 + Learning OS 自动同步 |
 | 端口自愈与发现文件 | `%APPDATA%\cn.edu.hfut.ai4s-helper\runtime.json` | `~/Library/Application Support/cn.edu.hfut.ai4s-helper/runtime.json` |
 
+> 验证码 OCR 使用内置离线模型（基于 MIT 许可的 [ddddocr](https://github.com/sml2h3/ddddocr) 裁剪，约 12 MB），识别完全在本机完成，不会上传验证码图片。模型与字符集位于 `src-tauri/models/captcha/`。
+
 ## 三步快速上手
 
-1. **登录学校 WebVPN**：运行助手，点击「登录 WebVPN」，在弹出的官方统一身份认证窗口登录（默认开启本机加密记住学号与密码，下次自动预填）。
+1. **登录学校 WebVPN**：运行助手，启动时自动检查已有会话。**首次登录**只需在弹出的官方统一身份认证窗口输入学号、密码和图片验证码；勾选「记住学号与密码」并登录成功后，之后每次启动助手都会用内置 OCR 自动识别验证码并登录 WebVPN。若学校要求二次验证，助手会自动弹出官方窗口让你手动完成。
 2. **填入并保存 AI4S 密钥（仅需一次）**：点击「打开平台取密钥」复制 `sk-...`，粘贴并点击「验证并保存」即可长期复用，并自动同步给 Learning OS。
 3. **在客户端直接使用**：
    - **Learning OS（校友推荐）**：支持自动发现本助手并同步配置，也可在 `设置 › AI › 自己填 API Key` 填入 `http://127.0.0.1:8787/v1`。
@@ -39,7 +42,7 @@
 {
   "app": "hfut-ai4s-helper",
   "name": "合肥工业大学AI4S使用助手",
-  "version": "1.2.4",
+  "version": "1.2.6",
   "pid": 29176,
   "port": 8787,
   "base_url": "http://127.0.0.1:8787/v1",

@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -109,6 +109,8 @@ pub async fn start_proxy(
         .route("/health", get(health_handler))
         .route("/local/sync", get(local_sync_handler))
         .route("/local/remember-cas", post(remember_cas_handler))
+        .route("/local/ocr-captcha", post(ocr_captcha_handler))
+        .route("/local/login-report", post(login_report_handler))
         .route("/v1/{*rest}", any(proxy_v1_handler))
         // Fallback convenience routes when a client omits `/v1`
         .route("/models", any(proxy_compat_handler))
@@ -249,6 +251,101 @@ async fn remember_cas_handler(State(ctx): State<ProxyCtx>, req: Request) -> Resp
     }
 }
 
+/// Local-only OCR helper used by the injected login-window script. The request
+/// is gated by the per-login capture nonce; the captcha image itself is sent
+/// from the WebView (already-downloaded image drawn to a canvas), so the OCR
+/// side never needs the user's WebVPN cookies.
+async fn ocr_captcha_handler(State(ctx): State<ProxyCtx>, req: Request) -> Response {
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "ok": false, "error": "验证码图片过大" })),
+            )
+                .into_response()
+        }
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "请求格式错误" })),
+        )
+            .into_response();
+    };
+    let nonce = val.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
+    if !ctx.state.is_login_capture_nonce_valid(nonce).await {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "登录会话已失效，请重试" })),
+        )
+            .into_response();
+    }
+    let raw_image = val.get("image").and_then(|v| v.as_str()).unwrap_or("");
+    let image_b64 = raw_image
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(',').map(|(_, b64)| b64))
+        .unwrap_or(raw_image);
+    use base64::Engine as _;
+    let image_bytes = match base64::engine::general_purpose::STANDARD.decode(image_b64) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "验证码图片编码无效" })),
+            )
+                .into_response()
+        }
+    };
+    if image_bytes.is_empty() || image_bytes.len() > 128 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "验证码图片大小异常" })),
+        )
+            .into_response();
+    }
+
+    match tokio::task::spawn_blocking(move || crate::ocr::recognize(&image_bytes)).await {
+        Ok(Ok(result)) => Json(json!({
+            "ok": true,
+            "text": result.text,
+            "confidence": result.confidence
+        }))
+        .into_response(),
+        Ok(Err(error)) => Json(json!({ "ok": false, "error": error })).into_response(),
+        Err(error) => Json(json!({
+            "ok": false,
+            "error": format!("OCR 任务失败: {error}")
+        }))
+        .into_response(),
+    }
+}
+
+/// The login script reports when automatic login should hand over to the user
+/// (wrong credentials, 2FA, repeated OCR failures, ...). Reveal the hidden
+/// login window so the user can complete the official page manually.
+async fn login_report_handler(State(ctx): State<ProxyCtx>, req: Request) -> Response {
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
+        Ok(b) => b,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let nonce = val.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
+    if !ctx.state.is_login_capture_nonce_valid(nonce).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if val.get("state").and_then(|v| v.as_str()) == Some("need_manual") {
+        if let Some(win) = ctx.app.get_webview_window(crate::LOGIN_WIN_LABEL) {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 fn is_trusted_sync_origin(origin: &str) -> bool {
     let lower = origin.trim().to_ascii_lowercase();
     lower.starts_with("http://localhost")
@@ -285,10 +382,16 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
     let method = req.method().clone();
     let display_path = req.uri().path().to_string();
 
-    let Some(cookie_header) = ctx.state.build_cookie_header().await else {
+    let Some((epoch, upstream, cookie_header)) = ctx.state.session_request().await else {
         let elapsed = started.elapsed().as_millis() as u64;
         ctx.state
-            .push_log(method.as_str(), &display_path, 401, elapsed, "未登录 WebVPN")
+            .push_log(
+                method.as_str(),
+                &display_path,
+                401,
+                elapsed,
+                "未登录 WebVPN",
+            )
             .await;
         emit_status(&ctx.app, &ctx.state).await;
         return json_error(
@@ -298,10 +401,7 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         );
     };
 
-    let upstream_base = {
-        let guard = ctx.state.inner.read().await;
-        guard.config.upstream_url.trim_end_matches('/').to_string()
-    };
+    let upstream_base = upstream.trim_end_matches('/');
     let target_url = format!("{upstream_base}{upstream_path}");
 
     let req_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
@@ -415,10 +515,6 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         }
     };
 
-    ctx.state
-        .absorb_set_cookie_headers(upstream_resp.headers())
-        .await;
-
     let status_u16 = upstream_resp.status().as_u16();
     let content_type = upstream_resp
         .headers()
@@ -430,10 +526,10 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
     // Only treat 3xx redirect or 200 HTML login page as WebVPN session expiration;
     // do NOT falsely expire the user's session on transient 502/503/504 gateway HTML error pages.
     let is_session_expired = matches!(status_u16, 301 | 302 | 303 | 307 | 308)
-        || (status_u16 < 500 && content_type.contains("text/html"));
+        || (matches!(status_u16, 200 | 401 | 403) && content_type.contains("text/html"));
 
     if is_session_expired {
-        ctx.state.mark_expired().await;
+        ctx.state.mark_expired(epoch).await;
         let elapsed = started.elapsed().as_millis() as u64;
         ctx.state
             .push_log(
@@ -453,7 +549,7 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
     }
 
     // Transient 5xx HTML page from WebVPN/upstream: convert to clean JSON error without killing session
-    if status_u16 >= 500 && content_type.contains("text/html") {
+    if status_u16 >= 400 && content_type.contains("text/html") {
         let elapsed = started.elapsed().as_millis() as u64;
         ctx.state
             .push_log(
@@ -472,7 +568,11 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
         );
     }
 
-    ctx.state.mark_verified().await;
+    if status_u16 < 500 && status_u16 != 429 {
+        ctx.state
+            .apply_session(epoch, None, upstream_resp.headers())
+            .await;
+    }
 
     let elapsed = started.elapsed().as_millis() as u64;
     let is_sse = content_type.contains("text/event-stream");
@@ -2053,8 +2153,38 @@ pub async fn probe_session_with_cookie(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let alive = !matches!(status, 301 | 302 | 303 | 307 | 308) && !ctype.contains("text/html");
-    Ok((alive, headers))
+    Ok((classify_probe(status, &ctype)?, headers))
+}
+
+fn classify_probe(status: u16, content_type: &str) -> Result<bool, String> {
+    // /v1/models is probed without an API key. JSON authentication errors
+    // come from the model service and are distinct from a WebVPN login page.
+    match status {
+        301 | 302 | 303 | 307 | 308 => Ok(false),
+        200 | 401 | 403 if content_type.contains("text/html") => Ok(false),
+        200 | 401 | 403
+            if content_type.contains("application/json") || content_type.contains("+json") =>
+        {
+            Ok(true)
+        }
+        _ => Err(format!(
+            "暂时无法确认 WebVPN 会话（HTTP {status}），请稍后重试。"
+        )),
+    }
+}
+
+#[test]
+fn session_probe_distinguishes_gateway_errors_from_login() {
+    assert_eq!(classify_probe(302, ""), Ok(false));
+    assert_eq!(classify_probe(200, "text/html; charset=utf-8"), Ok(false));
+    for status in [200, 401, 403] {
+        assert_eq!(classify_probe(status, "application/json"), Ok(true));
+    }
+    for status in [404, 408, 429, 502, 503, 504] {
+        assert!(classify_probe(status, "text/html").is_err());
+        assert!(classify_probe(status, "application/json").is_err());
+    }
+    assert!(classify_probe(200, "text/plain").is_err());
 }
 
 fn should_forward_request_header(lower: &str) -> bool {

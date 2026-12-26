@@ -750,9 +750,15 @@ function renderSnapshot(snap) {
     }
   } else if (isLoggingIn) {
     el.proxyDot.className = "status-dot is-warn";
-    el.sidebarStatusTitle.textContent = "等待登录…";
-    el.heroTitle.textContent = "在弹出的窗口里完成登录就好。";
-    el.heroSub.textContent = "合工大统一身份认证通过后，登录窗会自动收起并接管本机代理。";
+    const autoLoggingIn = !!snap.has_cas_credentials && snap.remember_cas !== false;
+    el.sidebarStatusTitle.textContent = autoLoggingIn ? "登录中…" : "等待登录…";
+    if (autoLoggingIn) {
+      el.heroTitle.textContent = "正在登录 WebVPN…";
+      el.heroSub.textContent = "已加密保存学号与密码，助手会先自动识别验证码；若需要二次验证或自动登录未完成，会弹出官方窗口。";
+    } else {
+      el.heroTitle.textContent = "在弹出的窗口里完成登录就好。";
+      el.heroSub.textContent = "合工大统一身份认证通过后，登录窗会自动收起并接管本机代理。";
+    }
   } else if (isExpired) {
     el.proxyDot.className = "status-dot is-err";
     el.sidebarStatusTitle.textContent = "需重新登录";
@@ -772,7 +778,7 @@ function renderSnapshot(snap) {
     el.step1Block.dataset.step = "done";
     el.step1Badge.textContent = "✓";
     el.step1Tag.textContent = "已连上";
-    el.step1Desc.textContent = "校外通道已接通，后台每 8 分钟自动探活续期。";
+    el.step1Desc.textContent = "校外通道已接通，后台每 3 分钟自动探活续期。";
     el.sessionMeta.hidden = false;
     el.loginBtn.textContent = "重新登录";
     el.loginBtn.className = "pill pill-subtle";
@@ -781,18 +787,31 @@ function renderSnapshot(snap) {
     el.step1Block.dataset.step = "error";
     el.step1Badge.textContent = "!";
     el.step1Tag.textContent = "需续期";
-    el.step1Desc.textContent = "学校 WebVPN 会话已失效，重新认证一次就能恢复。";
+    el.step1Desc.textContent =
+      snap.has_cas_credentials && snap.remember_cas !== false
+        ? "会话已过期，点击「一键重连」会自动识别验证码并重新登录。"
+        : "先尝试恢复已有登录，必要时打开学校认证窗口。";
     el.sessionMeta.hidden = false;
-    el.loginBtn.textContent = "重新登录";
+    el.loginBtn.textContent = "一键重连";
     el.loginBtn.className = "pill pill-primary";
     el.checkSessionBtn.hidden = false;
   } else {
     el.step1Block.dataset.step = "active";
     el.step1Badge.textContent = "1";
     el.step1Tag.textContent = isLoggingIn ? "登录中…" : "先做这步";
-    el.step1Desc.textContent = "走学校官方统一身份认证，连上后窗口会自动收起，后台每 8 分钟安静续期。";
+    if (isLoggingIn) {
+      el.step1Desc.textContent =
+        snap.has_cas_credentials && snap.remember_cas !== false
+          ? "正在自动识别验证码并登录；遇到二次验证会自动弹出官方窗口。"
+          : "请在官方窗口完成登录，验证成功后窗口会自动关闭。";
+    } else if (snap.has_cas_credentials && snap.remember_cas !== false) {
+      el.step1Desc.textContent = "点击「一键连接 WebVPN」会自动识别验证码并登录。";
+    } else {
+      el.step1Desc.textContent =
+        "首次登录在官方窗口输入学号、密码和验证码；成功后以后启动会自动识别验证码并登录 WebVPN。";
+    }
     el.sessionMeta.hidden = !snap.has_ticket;
-    el.loginBtn.textContent = isLoggingIn ? "切到登录窗" : "登录 WebVPN";
+    el.loginBtn.textContent = isLoggingIn ? "切到登录窗" : "一键连接 WebVPN";
     el.loginBtn.className = "pill pill-primary";
     el.checkSessionBtn.hidden = true;
   }
@@ -1369,10 +1388,16 @@ el.quickShortcutBtn.addEventListener("click", () =>
 );
 
 el.loginBtn.addEventListener("click", async () => {
+  const original = el.loginBtn.textContent;
+  el.loginBtn.disabled = true;
+  el.loginBtn.textContent = "连接中…";
   try {
     await invoke("open_login_window");
   } catch (err) {
     alert(String(err));
+  } finally {
+    el.loginBtn.disabled = false;
+    if (el.loginBtn.textContent === "连接中…") el.loginBtn.textContent = original;
   }
 });
 
@@ -1634,7 +1659,7 @@ el.logoutBtn.addEventListener("click", async () => {
 async function bootstrap() {
   if (IS_MAC) {
     if (el.rememberCasLabel) {
-      el.rememberCasLabel.textContent = "登录成功后自动用 macOS 钥匙串记住学号与密码，下次自动填入";
+      el.rememberCasLabel.textContent = "登录成功后用 macOS 钥匙串记住学号与密码，之后启动自动识别验证码并登录 WebVPN";
     }
     if (el.calmFootNote) {
       el.calmFootNote.textContent = "关闭窗口后会收进顶部菜单栏继续在后台工作；点 Dock 或菜单栏图标可再打开。";

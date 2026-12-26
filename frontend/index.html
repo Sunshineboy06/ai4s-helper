@@ -109,14 +109,14 @@
                     <h2>登录合工大 WebVPN</h2>
                     <span class="soft-tag" id="step1Tag">先做这步</span>
                   </div>
-                  <p class="step-desc" id="step1Desc">走学校官方统一身份认证，连上后窗口会自动收起，后台每 8 分钟安静续期。</p>
+                  <p class="step-desc" id="step1Desc">首次登录在官方窗口输入学号、密码和验证码；成功后以后启动会自动识别验证码并登录 WebVPN。</p>
                   <div class="inline-meta" id="sessionMeta" hidden>
                     <span>票据 <code id="ticketPreview">——</code></span>
                     <span>校验于 <strong id="lastVerified">——</strong></span>
                   </div>
                 </div>
                 <div class="step-actions">
-                  <button type="button" class="pill pill-primary" id="loginBtn">登录 WebVPN</button>
+                  <button type="button" class="pill pill-primary" id="loginBtn">一键连接 WebVPN</button>
                   <button type="button" class="pill pill-subtle" id="checkSessionBtn" hidden>检查保活</button>
                 </div>
               </div>
@@ -126,12 +126,12 @@
                 <div class="sync-controls">
                   <label class="check-toggle">
                     <input type="checkbox" id="rememberCasCheck" checked>
-                    <span id="rememberCasLabel">登录成功后自动本机加密记住学号与密码，下次重登自动填入</span>
+                    <span id="rememberCasLabel">登录成功后加密记住学号与密码，之后启动自动识别验证码并登录 WebVPN</span>
                   </label>
                 </div>
 
                 <div class="saved-strip" id="casSavedBar" hidden>
-                  <span>已加密记住学号 <code id="casUserPreview">——</code> · 下次打开登录窗自动填入</span>
+                  <span>已加密记住学号 <code id="casUserPreview">——</code> · 启动时自动识别验证码并登录</span>
                   <div class="strip-actions">
                     <button type="button" class="text-link" id="editCasBtn">修改</button>
                     <button type="button" class="text-link danger-link" id="clearCasBtn">清除</button>
@@ -834,7 +834,7 @@ for chunk in stream:
 
         <details class="manual-box">
           <summary>备用：手动粘贴 WebVPN Cookie</summary>
-          <p class="step-desc" style="margin-top:8px">常规情况直接用「登录 WebVPN」即可；如遇特殊环境，可粘贴 <code>wengine_vpn_ticketwebvpn_hfut_edu_cn</code>：</p>
+          <p class="step-desc" style="margin-top:8px">常规情况直接用「一键连接 WebVPN」即可；如遇特殊环境，可粘贴 <code>wengine_vpn_ticketwebvpn_hfut_edu_cn</code>：</p>
           <div class="well-form" style="margin-top:8px">
             <input type="text" id="manualCookieInput" class="well-input" placeholder="粘贴 Cookie 值…" autocomplete="off" spellcheck="false">
             <button type="button" class="pill pill-subtle pill-sm" id="applyCookieBtn">验证</button>

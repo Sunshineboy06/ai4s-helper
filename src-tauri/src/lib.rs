@@ -1,3 +1,4 @@
+mod ocr;
 mod proxy;
 mod state;
 mod updater;
@@ -17,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use updater::{check_for_updates, UpdateCheckResult};
 use url::Url;
 
-const LOGIN_WIN_LABEL: &str = "webvpn-login";
+pub(crate) const LOGIN_WIN_LABEL: &str = "webvpn-login";
 const PLATFORM_WIN_LABEL: &str = "hfut-platform";
 
 #[derive(Debug, Serialize)]
@@ -43,7 +44,7 @@ async fn get_status(state: State<'_, SharedState>) -> Result<StatusSnapshot, Str
 
 #[tauri::command]
 async fn open_login_window(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
-    launch_login_window(app, state.inner().clone()).await
+    launch_login_window(app, state.inner().clone(), false).await
 }
 
 #[tauri::command]
@@ -279,7 +280,10 @@ async fn set_manual_cookie(
         return Err("请输入有效的 WebVPN Cookie 值".to_string());
     }
 
-    let upstream = state.inner.read().await.config.upstream_url.clone();
+    let (epoch, upstream) = {
+        let guard = state.inner.read().await;
+        (guard.session_epoch, guard.config.upstream_url.clone())
+    };
     let cookie_header = format!("{TICKET_COOKIE_NAME}={cleaned}; show_vpn=1");
     let (alive, resp_headers) =
         probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await?;
@@ -293,8 +297,9 @@ async fn set_manual_cookie(
     let mut map = HashMap::new();
     map.insert(TICKET_COOKIE_NAME.to_string(), cleaned);
     map.insert("show_vpn".to_string(), "1".to_string());
-    state.set_cookies(map).await;
-    state.absorb_set_cookie_headers(&resp_headers).await;
+    if !state.apply_session(epoch, Some(map), &resp_headers).await {
+        return Err("登录状态已改变，请重试".into());
+    }
     emit_status(&app, state.inner()).await;
     Ok(state.snapshot().await)
 }
@@ -304,18 +309,16 @@ async fn check_session_now(
     app: AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<StatusSnapshot, String> {
-    let Some(cookie_header) = state.build_cookie_header().await else {
+    let Some((epoch, upstream, cookie_header)) = state.session_request().await else {
         return Err("当前尚未登录 WebVPN".to_string());
     };
-    let upstream = state.inner.read().await.config.upstream_url.clone();
     let (alive, resp_headers) =
         probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await?;
 
     if alive {
-        state.absorb_set_cookie_headers(&resp_headers).await;
-        state.mark_verified().await;
+        state.apply_session(epoch, None, &resp_headers).await;
     } else {
-        state.mark_expired().await;
+        state.mark_expired(epoch).await;
     }
     emit_status(&app, state.inner()).await;
     Ok(state.snapshot().await)
@@ -546,9 +549,14 @@ async fn logout_session(
 ) -> Result<StatusSnapshot, String> {
     {
         let mut guard = state.inner.write().await;
+        guard.session_epoch += 1;
         guard.cookies.clear();
         guard.session_state = SessionState::Disconnected;
         guard.last_verified_at = None;
+    }
+    state.abort_login_capture_session().await;
+    if let Some(win) = app.get_webview_window(LOGIN_WIN_LABEL) {
+        let _ = win.close();
     }
     emit_status(&app, state.inner()).await;
     Ok(state.snapshot().await)
@@ -567,37 +575,116 @@ async fn clear_logs(
     Ok(state.snapshot().await)
 }
 
-async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), String> {
+async fn restore_session(app: &AppHandle, state: &SharedState, epoch: u64) -> bool {
+    let upstream = {
+        let guard = state.inner.read().await;
+        if guard.session_epoch != epoch {
+            return false;
+        }
+        guard.config.upstream_url.clone()
+    };
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    let origin = Url::parse(WEBVPN_ORIGIN).expect("valid WebVPN origin");
+    let Ok(cookies) = main.cookies_for_url(origin) else {
+        return false;
+    };
+    let map: HashMap<_, _> = cookies
+        .into_iter()
+        .map(|c| (c.name().to_string(), c.value().to_string()))
+        .collect();
+    if !map.get(TICKET_COOKIE_NAME).is_some_and(|t| !t.is_empty()) {
+        return false;
+    }
+    let header = map
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let Ok((true, headers)) =
+        probe_session_with_cookie(&state.http_client, &upstream, &header).await
+    else {
+        return false;
+    };
+    if !state.apply_session(epoch, Some(map), &headers).await {
+        return false;
+    }
+    emit_status(app, state).await;
+    true
+}
+
+async fn cancel_login(app: &AppHandle, state: &SharedState, epoch: u64, previous: SessionState) {
+    let mut guard = state.inner.write().await;
+    if guard.session_epoch != epoch {
+        return;
+    }
+    guard.session_state = previous;
+    guard.session_epoch += 1;
+    drop(guard);
+    state.abort_login_capture_session().await;
+    emit_status(app, state).await;
+}
+
+async fn launch_login_window(
+    app: AppHandle,
+    state: SharedState,
+    silent: bool,
+) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(LOGIN_WIN_LABEL) {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        if !silent {
+            let _ = existing.show();
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+        }
         return Ok(());
     }
 
-    {
-        let mut guard = state.inner.write().await;
-        guard.session_state = SessionState::LoggingIn;
-    }
-    emit_status(&app, &state).await;
-
-    let (upstream, active_port, remember_cas) = {
+    let (epoch, previous, upstream, active_port, remember_cas) = {
         let guard = state.inner.read().await;
         (
+            guard.session_epoch,
+            guard.session_state.clone(),
             guard.config.upstream_url.clone(),
             guard.active_port,
             guard.config.remember_cas,
         )
     };
+    if previous == SessionState::LoggingIn {
+        return Ok(());
+    }
     let login_target = format!("{}/", upstream.trim_end_matches('/'));
     let parsed = Url::parse(&login_target).map_err(|e| format!("登录地址解析失败: {e}"))?;
+    if previous != SessionState::Connected
+        && tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            restore_session(&app, &state, epoch),
+        )
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let epoch = {
+        let mut guard = state.inner.write().await;
+        if guard.session_epoch != epoch || guard.session_state != previous {
+            return Ok(());
+        }
+        guard.session_epoch += 1;
+        guard.session_state = SessionState::LoggingIn;
+        guard.session_epoch
+    };
+    emit_status(&app, &state).await;
 
-    let mut builder = WebviewWindowBuilder::new(&app, LOGIN_WIN_LABEL, WebviewUrl::External(parsed))
-        .title("登录合工大 WebVPN（认证通过后将自动关闭）")
-        .inner_size(1040.0, 720.0)
-        .center();
+    let mut builder =
+        WebviewWindowBuilder::new(&app, LOGIN_WIN_LABEL, WebviewUrl::External(parsed))
+            .title("登录合工大 WebVPN（认证通过后将自动关闭）")
+            .inner_size(1040.0, 720.0)
+            .center()
+            .visible(!silent);
 
     let saved_creds = state.get_cas_credentials().await;
+    let auto_login = remember_cas && saved_creds.is_some();
     let capture_nonce = if remember_cas {
         Some(state.begin_login_capture_session().await)
     } else {
@@ -614,12 +701,30 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
             active_port,
             nonce_str,
             remember_cas,
+            auto_login,
         ));
     }
 
-    let _win = builder
-        .build()
-        .map_err(|e| format!("无法打开内置登录窗口: {e}"))?;
+    if let Err(e) = builder.build() {
+        cancel_login(&app, &state, epoch, previous).await;
+        return Err(format!("无法打开内置登录窗口: {e}"));
+    }
+
+    // If the silent auto-login cannot finish on its own (2FA, changed password,
+    // slow page, ...), reveal the official window after a short grace period.
+    if silent {
+        let app_for_reveal = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+            if let Some(win) = app_for_reveal.get_webview_window(LOGIN_WIN_LABEL) {
+                if !win.is_visible().unwrap_or(false) {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+    }
 
     let app_clone = app.clone();
     let state_clone = state.clone();
@@ -631,18 +736,11 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
 
+            if state_clone.inner.read().await.session_epoch != epoch {
+                break;
+            }
             let Some(win) = app_clone.get_webview_window(LOGIN_WIN_LABEL) else {
-                state_clone.abort_login_capture_session().await;
-                let mut guard = state_clone.inner.write().await;
-                if guard.session_state == SessionState::LoggingIn {
-                    guard.session_state = if guard.cookies.contains_key(TICKET_COOKIE_NAME) {
-                        SessionState::Connected
-                    } else {
-                        SessionState::Disconnected
-                    };
-                }
-                drop(guard);
-                emit_status(&app_clone, &state_clone).await;
+                cancel_login(&app_clone, &state_clone, epoch, previous).await;
                 break;
             };
 
@@ -669,7 +767,7 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
                 .map(|u| {
                     let host = u.host_str().unwrap_or("");
                     let path = u.path();
-                    host.contains("webvpn.hfut.edu.cn") && !path.starts_with("/login")
+                    host == "webvpn.hfut.edu.cn" && !path.starts_with("/login")
                 })
                 .unwrap_or(false);
 
@@ -698,8 +796,16 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
             if let Ok((true, resp_headers)) =
                 probe_session_with_cookie(&state_clone.http_client, &upstream, &cookie_header).await
             {
-                state_clone.set_cookies(cookie_map).await;
-                state_clone.absorb_set_cookie_headers(&resp_headers).await;
+                if app_clone.get_webview_window(LOGIN_WIN_LABEL).is_none() {
+                    cancel_login(&app_clone, &state_clone, epoch, previous).await;
+                    break;
+                }
+                if !state_clone
+                    .apply_session(epoch, Some(cookie_map), &resp_headers)
+                    .await
+                {
+                    break;
+                }
                 state_clone.commit_pending_cas_credentials().await;
                 emit_status(&app_clone, &state_clone).await;
 
@@ -717,12 +823,39 @@ async fn launch_login_window(app: AppHandle, state: SharedState) -> Result<(), S
     Ok(())
 }
 
+/// Fill placeholders in one pass so user-supplied credentials are never
+/// re-scanned for another placeholder.
+fn render_script_template(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut output = String::with_capacity(template.len() + 256);
+    let mut rest = template;
+    loop {
+        let mut next: Option<(usize, &str, &str)> = None;
+        for &(key, value) in replacements {
+            if let Some(pos) = rest.find(key) {
+                match next {
+                    Some((best, _, _)) if best <= pos => {}
+                    _ => next = Some((pos, key, value)),
+                }
+            }
+        }
+        let Some((pos, key, value)) = next else {
+            output.push_str(rest);
+            break;
+        };
+        output.push_str(&rest[..pos]);
+        output.push_str(value);
+        rest = &rest[pos + key.len()..];
+    }
+    output
+}
+
 fn build_cas_helper_script(
     username: &str,
     password: &str,
     local_port: u16,
     nonce: &str,
     capture_enabled: bool,
+    auto_login: bool,
 ) -> String {
     let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
@@ -732,122 +865,22 @@ fn build_cas_helper_script(
     } else {
         "false"
     };
-    format!(
-        r#"(function() {{
-  try {{
-    const host = (window.location.hostname || '').toLowerCase();
-    const path = (window.location.pathname || '').toLowerCase();
-    const isHfutLogin = host.endsWith('hfut.edu.cn') && (host.startsWith('cas.') || path.includes('login') || path.includes('cas'));
-    if (!isHfutLogin) return;
-
-    const SAVED_USER = {user_json};
-    const SAVED_PASS = {pass_json};
-    const CAPTURE_ENABLED = {capture_flag};
-    const CAPTURE_NONCE = {nonce_json};
-    const CAPTURE_URL = 'http://127.0.0.1:{local_port}/local/remember-cas';
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-
-    function findInputs() {{
-      const passEl =
-        document.querySelector('input[type="password"]:not([disabled])') ||
-        document.querySelector('#password') ||
-        document.querySelector('input[name="password"]');
-      const userEl =
-        document.querySelector('#username:not([disabled])') ||
-        document.querySelector('input[name="username"]:not([disabled])') ||
-        document.querySelector('input[placeholder*="学号"]:not([disabled])') ||
-        document.querySelector('input[placeholder*="工号"]:not([disabled])') ||
-        document.querySelector('input[placeholder*="账号"]:not([disabled])') ||
-        document.querySelector('input[type="text"]:not([disabled])');
-      return {{ userEl, passEl }};
-    }}
-
-    function fillInput(el, val) {{
-      if (!el || !val || el.value) return false;
-      if (nativeSetter) {{
-        nativeSetter.call(el, val);
-      }} else {{
-        el.value = val;
-      }}
-      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-      return true;
-    }}
-
-    function showBanner(text) {{
-      if (document.getElementById('hfut-ai4s-prefill-tip') || !document.body) return;
-      const bar = document.createElement('div');
-      bar.id = 'hfut-ai4s-prefill-tip';
-      bar.textContent = text;
-      bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:8px 16px;border-radius:99px;background:#13396a;color:#fff;font-size:12.5px;font-family:"Microsoft YaHei UI",system-ui,sans-serif;box-shadow:0 8px 24px rgba(19,57,106,0.28);pointer-events:none;';
-      document.body.appendChild(bar);
-      setTimeout(() => bar.remove(), 4800);
-    }}
-
-    let lastSent = '';
-    function reportCredentials() {{
-      if (!CAPTURE_ENABLED) return;
-      const {{ userEl, passEl }} = findInputs();
-      const u = (userEl?.value || '').trim();
-      const p = passEl?.value || '';
-      if (!u || !p) return;
-      const sig = u + '\0' + p;
-      if (sig === lastSent) return;
-      lastSent = sig;
-      const body = JSON.stringify({{ nonce: CAPTURE_NONCE, username: u, password: p }});
-      try {{
-        fetch(CAPTURE_URL, {{
-          method: 'POST',
-          mode: 'cors',
-          keepalive: true,
-          headers: {{ 'Content-Type': 'text/plain' }},
-          body
-        }}).catch(() => {{}});
-      }} catch (_) {{}}
-    }}
-
-    let listenersAttached = false;
-    function attachCaptureListeners() {{
-      if (!CAPTURE_ENABLED || listenersAttached) return;
-      listenersAttached = true;
-      document.addEventListener('submit', reportCredentials, true);
-      document.addEventListener('click', (e) => {{
-        const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], a') : null;
-        if (btn) reportCredentials();
-      }}, true);
-      document.addEventListener('keydown', (e) => {{
-        if (e.key === 'Enter') reportCredentials();
-      }}, true);
-      document.addEventListener('change', reportCredentials, true);
-      window.addEventListener('beforeunload', reportCredentials);
-    }}
-
-    function tryInit() {{
-      attachCaptureListeners();
-      const {{ userEl, passEl }} = findInputs();
-      if (!userEl || !passEl) return false;
-      if (SAVED_USER && SAVED_PASS) {{
-        const filledUser = fillInput(userEl, SAVED_USER);
-        const filledPass = fillInput(passEl, SAVED_PASS);
-        if (filledUser || filledPass) {{
-          showBanner('已自动填入你上次保存的学号与密码，核对后点击登录即可');
-          const captchaEl = document.querySelector('input[name*="captcha"], input[id*="captcha"], input[placeholder*="验证码"]');
-          if (captchaEl) captchaEl.focus();
-        }}
-      }}
-      return true;
-    }}
-
-    let attempts = 0;
-    const timer = setInterval(() => {{
-      attempts += 1;
-      if (tryInit() || attempts >= 28) {{
-        clearInterval(timer);
-      }}
-    }}, 250);
-    window.addEventListener('DOMContentLoaded', tryInit, {{ once: true }});
-  }} catch (_) {{}}
-}})();"#
+    let auto_flag = if auto_login && capture_enabled && !nonce.is_empty() {
+        "true"
+    } else {
+        "false"
+    };
+    let port = local_port.to_string();
+    render_script_template(
+        include_str!("cas_login.js"),
+        &[
+            ("__USER_JSON__", &user_json),
+            ("__PASS_JSON__", &pass_json),
+            ("__NONCE_JSON__", &nonce_json),
+            ("__CAPTURE_FLAG__", capture_flag),
+            ("__AUTO_FLAG__", auto_flag),
+            ("__PORT__", &port),
+        ],
     )
 }
 
@@ -897,7 +930,7 @@ fn setup_tray(app: &AppHandle, state: SharedState) -> tauri::Result<()> {
                 let app_handle = app.clone();
                 let st = state_for_menu.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = launch_login_window(app_handle, st).await;
+                    let _ = launch_login_window(app_handle, st, false).await;
                 });
             }
             "quit" => {
@@ -942,33 +975,23 @@ fn start_keepalive_loop(app: AppHandle, state: SharedState) {
             if !should_check {
                 continue;
             }
-            if let Some(cookie_header) = state.build_cookie_header().await {
-                let upstream = state.inner.read().await.config.upstream_url.clone();
-                match probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await
-                {
-                    Ok((true, headers)) => {
-                        state.absorb_set_cookie_headers(&headers).await;
-                        state.mark_verified().await;
-                        emit_status(&app, &state).await;
-                    }
-                    Ok((false, _)) => {
-                        // Double-check once after 1.5s to avoid false expiration on transient gateway hiccups
-                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                        if let Ok((false, _)) = probe_session_with_cookie(
-                            &state.http_client,
-                            &upstream,
-                            &cookie_header,
-                        )
-                        .await
-                        {
-                            state.mark_expired().await;
-                            emit_status(&app, &state).await;
-                        }
-                    }
-                    Err(_) => {
-                        // Ignore temporary offline / Wi-Fi switch glitches; do not kill the session
-                    }
+            if let Some((epoch, upstream, cookie_header)) = state.session_request().await {
+                let mut result =
+                    probe_session_with_cookie(&state.http_client, &upstream, &cookie_header).await;
+                if matches!(result, Ok((false, _))) {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    result =
+                        probe_session_with_cookie(&state.http_client, &upstream, &cookie_header)
+                            .await;
                 }
+                match result {
+                    Ok((true, headers)) => {
+                        state.apply_session(epoch, None, &headers).await;
+                    }
+                    Ok((false, _)) => state.mark_expired(epoch).await,
+                    Err(_) => continue,
+                }
+                emit_status(&app, &state).await;
             }
         }
     });
@@ -993,48 +1016,48 @@ pub fn run() {
                 let _ = start_proxy(state_for_proxy, app_handle, true).await;
             });
 
-            // Restore non-expired WebVPN cookie from WebView2 storage automatically on boot
             let app_for_restore = app.handle().clone();
             let state_for_restore = shared.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                let Some(main_win) = app_for_restore.get_webview_window("main") else {
-                    return;
-                };
-                let Ok(origin) = Url::parse(WEBVPN_ORIGIN) else {
-                    return;
-                };
-                let Ok(cookies) = main_win.cookies_for_url(origin) else {
-                    return;
-                };
-                let mut cookie_map = HashMap::new();
-                for c in cookies {
-                    cookie_map.insert(c.name().to_string(), c.value().to_string());
-                }
-                let Some(ticket) = cookie_map.get(TICKET_COOKIE_NAME) else {
-                    return;
-                };
-                if ticket.is_empty() {
+                let restored = restore_session(&app_for_restore, &state_for_restore, 0).await;
+                if restored {
                     return;
                 }
-                let cookie_header = cookie_map
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let upstream = state_for_restore.inner.read().await.config.upstream_url.clone();
-                if let Ok((true, resp_headers)) = probe_session_with_cookie(
-                    &state_for_restore.http_client,
-                    &upstream,
-                    &cookie_header,
-                )
-                .await
-                {
-                    state_for_restore.set_cookies(cookie_map).await;
-                    state_for_restore
-                        .absorb_set_cookie_headers(&resp_headers)
-                        .await;
-                    emit_status(&app_for_restore, &state_for_restore).await;
+
+                // The proxy exposes the local OCR endpoint used by the login
+                // window, so wait briefly for it before starting auto-login.
+                for _ in 0..20 {
+                    if state_for_restore.inner.read().await.proxy_running {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                if !state_for_restore.inner.read().await.proxy_running {
+                    return;
+                }
+
+                let should_auto = {
+                    let guard = state_for_restore.inner.read().await;
+                    guard.config.remember_cas
+                        && guard
+                            .config
+                            .cas_username
+                            .as_deref()
+                            .is_some_and(|u| !u.trim().is_empty())
+                        && guard
+                            .config
+                            .cas_password
+                            .as_deref()
+                            .is_some_and(|p| !p.is_empty())
+                        && !matches!(
+                            guard.session_state,
+                            SessionState::Connected | SessionState::LoggingIn
+                        )
+                };
+                if should_auto {
+                    let _ =
+                        launch_login_window(app_for_restore, state_for_restore, true).await;
                 }
             });
 

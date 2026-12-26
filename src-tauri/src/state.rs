@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, RwLock};
 
 pub const APP_ID: &str = "hfut-ai4s-helper";
 pub const APP_NAME: &str = "合肥工业大学AI4S使用助手";
-pub const APP_VERSION: &str = "1.2.5";
+pub const APP_VERSION: &str = "1.2.6";
 pub const APP_IDENTIFIER: &str = "cn.edu.hfut.ai4s-helper";
 pub const DEFAULT_PORT: u16 = 8787;
 pub const PORT_FALLBACK_START: u16 = 8787;
@@ -169,6 +169,7 @@ pub struct InnerState {
     pub session_state: SessionState,
     pub proxy_running: bool,
     pub proxy_error: Option<String>,
+    pub session_epoch: u64,
     pub cookies: HashMap<String, String>,
     pub last_verified_at: Option<String>,
     pub total_requests: u64,
@@ -191,7 +192,10 @@ pub struct SharedState {
 
 impl SharedState {
     pub fn new(config_dir: PathBuf) -> Self {
-        let base_dir = resolve_runtime_dir(config_dir);
+        Self::from_directory(resolve_runtime_dir(config_dir))
+    }
+
+    fn from_directory(base_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&base_dir);
         let config_path = base_dir.join("config.json");
         let runtime_path = base_dir.join("runtime.json");
@@ -215,6 +219,7 @@ impl SharedState {
             session_state: SessionState::Disconnected,
             proxy_running: false,
             proxy_error: None,
+            session_epoch: 0,
             cookies: HashMap::new(),
             last_verified_at: None,
             total_requests: 0,
@@ -388,6 +393,15 @@ impl SharedState {
         true
     }
 
+    pub async fn is_login_capture_nonce_valid(&self, nonce: &str) -> bool {
+        if nonce.is_empty() {
+            return false;
+        }
+        let guard = self.inner.read().await;
+        guard.config.remember_cas
+            && guard.login_capture_nonce.as_deref() == Some(nonce)
+    }
+
     pub async fn commit_pending_cas_credentials(&self) {
         let pending = {
             let mut guard = self.inner.write().await;
@@ -494,7 +508,7 @@ impl SharedState {
         self.save_config().await
     }
 
-    pub async fn build_cookie_header(&self) -> Option<String> {
+    pub async fn session_request(&self) -> Option<(u64, String, String)> {
         let guard = self.inner.read().await;
         if guard.cookies.is_empty() {
             return None;
@@ -507,21 +521,31 @@ impl SharedState {
         if !guard.cookies.contains_key("show_vpn") {
             pairs.push("show_vpn=1".to_string());
         }
-        Some(pairs.join("; "))
+        Some((
+            guard.session_epoch,
+            guard.config.upstream_url.clone(),
+            pairs.join("; "),
+        ))
     }
 
-    pub async fn set_cookies(&self, new_cookies: HashMap<String, String>) {
+    // Ignore late responses from before logout, account changes or a new login attempt.
+    pub async fn apply_session(
+        &self,
+        epoch: u64,
+        replacement: Option<HashMap<String, String>>,
+        headers: &reqwest::header::HeaderMap,
+    ) -> bool {
         let mut guard = self.inner.write().await;
-        for (k, v) in new_cookies {
-            if !v.is_empty() {
-                guard.cookies.insert(k, v);
-            }
+        if guard.session_epoch != epoch {
+            return false;
         }
-        guard.session_state = SessionState::Connected;
-        guard.last_verified_at = Some(now_hms());
-    }
-
-    pub async fn absorb_set_cookie_headers(&self, headers: &reqwest::header::HeaderMap) {
+        if let Some(mut cookies) = replacement {
+            cookies.retain(|_, value| !value.is_empty());
+            guard.cookies = cookies;
+            guard.session_epoch += 1;
+        } else if guard.cookies.is_empty() || guard.session_state == SessionState::LoggingIn {
+            return false;
+        }
         let mut updates = Vec::new();
         for val in headers.get_all(reqwest::header::SET_COOKIE) {
             if let Ok(s) = val.to_str() {
@@ -536,23 +560,15 @@ impl SharedState {
                 }
             }
         }
-        if !updates.is_empty() {
-            let mut guard = self.inner.write().await;
-            for (k, v) in updates {
-                guard.cookies.insert(k, v);
-            }
-        }
-    }
-
-    pub async fn mark_verified(&self) {
-        let mut guard = self.inner.write().await;
+        guard.cookies.extend(updates);
         guard.session_state = SessionState::Connected;
         guard.last_verified_at = Some(now_hms());
+        true
     }
 
-    pub async fn mark_expired(&self) {
+    pub async fn mark_expired(&self, epoch: u64) {
         let mut guard = self.inner.write().await;
-        if guard.session_state != SessionState::Disconnected {
+        if guard.session_epoch == epoch && guard.session_state == SessionState::Connected {
             guard.session_state = SessionState::Expired;
         }
     }
@@ -766,4 +782,42 @@ fn mask_username(user: &str) -> String {
     let head: String = chars[..3].iter().collect();
     let tail: String = chars[chars.len() - 2..].iter().collect();
     format!("{head}••••{tail}")
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_responses_cannot_restore_or_replace_a_new_session() {
+        let dir = std::env::temp_dir().join(format!("hfut-session-test-{}", std::process::id()));
+        let state = SharedState::from_directory(dir.clone());
+        let headers = reqwest::header::HeaderMap::new();
+        let cookies = HashMap::from([(TICKET_COOKIE_NAME.to_string(), "test".to_string())]);
+        assert!(
+            state
+                .apply_session(0, Some(cookies.clone()), &headers)
+                .await
+        );
+        state.mark_expired(0).await;
+        assert_eq!(
+            state.inner.read().await.session_state,
+            SessionState::Connected
+        );
+        assert!(
+            !state
+                .apply_session(0, Some(cookies.clone()), &headers)
+                .await
+        );
+        {
+            let mut guard = state.inner.write().await;
+            guard.session_epoch += 1;
+            guard.cookies.clear();
+            guard.session_state = SessionState::Disconnected;
+        }
+        assert!(!state.apply_session(1, None, &headers).await);
+        assert!(!state.apply_session(1, Some(cookies), &headers).await);
+        assert!(state.session_request().await.is_none());
+        let _ = std::fs::remove_dir(dir);
+    }
 }
