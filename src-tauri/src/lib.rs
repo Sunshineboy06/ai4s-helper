@@ -1111,7 +1111,9 @@ pub fn run() {
     // Tauri panics before setup when automatic WebView creation fails.
     // Create it in setup on Windows so a busy profile can be retried safely.
     #[cfg(windows)]
-    { context.config_mut().app.windows[0].create = false; }
+    {
+        context.config_mut().app.windows[0].create = false;
+    }
     let app = tauri::Builder::default()
         .setup(|app| {
             #[cfg(windows)]
@@ -1119,17 +1121,34 @@ pub fn run() {
                 let config = &app.config().app.windows[0];
                 if let Err(err) = WebviewWindowBuilder::from_config(app, config)?.build() {
                     let root = app.path().app_local_data_dir()?;
-                    let _ = std::fs::create_dir_all(&root);
                     let message = err.to_string();
-                    let _ = std::fs::write(root.join("startup-error.log"), &message);
+                    let writable = std::fs::create_dir_all(&root)
+                        .and_then(|_| std::fs::write(root.join("startup-error.log"), &message))
+                        .is_ok();
                     // Restart with a process-local profile so login, platform and
                     // the main window all share the same WebView2 cookie store.
                     if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none()
                         && (message.contains("0x800700AA") || message.contains("0x8000FFFF"))
                     {
-                        let recovery = root.join("WebView-Recovery");
+                        let exe = std::env::current_exe()?;
+                        let recovery = if writable {
+                            root.join("WebView-Recovery")
+                        } else {
+                            // Restricted Windows environments can deny AppData writes.
+                            // Only allow portable storage inside this user's profile.
+                            let home = app.path().home_dir()?.canonicalize()?;
+                            let absolute = exe.canonicalize()?;
+                            if !absolute.starts_with(&home) {
+                                return Err(err.into());
+                            }
+                            let profile = exe.with_extension("exe.WebView2");
+                            if profile.exists() && profile.canonicalize()? != absolute.with_extension("exe.WebView2") {
+                                return Err(err.into());
+                            }
+                            profile
+                        };
                         std::fs::create_dir_all(&recovery)?;
-                        Command::new(std::env::current_exe()?)
+                        Command::new(exe)
                             .env("WEBVIEW2_USER_DATA_FOLDER", recovery)
                             .spawn()?;
                         app.handle().exit(0);

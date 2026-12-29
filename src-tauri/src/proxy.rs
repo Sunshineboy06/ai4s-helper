@@ -1211,6 +1211,20 @@ where
             || self.saw_responses_completed
     }
 
+    fn report_interruption(&mut self, kind: std::io::ErrorKind, message: &str) {
+        if self.saw_openai_chunk && !self.is_anthropic && !self.saw_responses_event {
+            // Keep the HTTP stream readable: a body error can discard already
+            // queued deltas and surfaces in SDKs as an opaque socket reset.
+            self.emit_chat_usage();
+            let error = json!({"error":{
+                "type":"upstream_error", "code":"incomplete_stream", "message":message
+            }});
+            self.pending_out.push_back(format!("data: {error}\n\n").into());
+        } else {
+            self.pending_err = Some(std::io::Error::new(kind, message.to_owned()));
+        }
+    }
+
     fn finalize_stream(&mut self, upstream_err: Option<String>) {
         if self.finalized {
             return;
@@ -1247,10 +1261,10 @@ where
                         Some(detail),
                     );
                 }
-                self.pending_err = Some(std::io::Error::new(
+                self.report_interruption(
                     std::io::ErrorKind::ConnectionReset,
-                    format!("Upstream SSE stream interrupted before completion: {err_msg}"),
-                ));
+                    "上游连接中断，回答未完成，请重试。",
+                );
                 return;
             }
         }
@@ -1283,10 +1297,10 @@ where
                     Some(detail),
                 );
             }
-            self.pending_err = Some(std::io::Error::new(
+            self.report_interruption(
                 std::io::ErrorKind::UnexpectedEof,
-                "Upstream SSE stream ended prematurely before producing final content or tool calls",
-            ));
+                "上游在返回正文或工具调用前断开，请重试。",
+            );
             return;
         }
 
@@ -1410,6 +1424,10 @@ where
                 self.observed_finish_reason = Some(inferred_reason.to_string());
             }
         }
+        self.emit_chat_usage();
+    }
+
+    fn emit_chat_usage(&mut self) {
         if self.forwarded_usage || !self.allow_usage { return; }
         let recovered = self.recovered_usage.take();
         if recovered.is_some() { self.repaired_truncation = true; }
@@ -2460,19 +2478,15 @@ mod sse_tests {
         ];
 
         let mut sanitized = SseSanitizerStream::new(stream::iter(raw_chunks));
-        let mut saw_error = false;
         let mut collected = String::new();
         while let Some(item) = sanitized.next().await {
-            match item {
-                Ok(bytes) => collected.push_str(&String::from_utf8(bytes.to_vec()).unwrap()),
-                Err(err) => {
-                    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
-                    saw_error = true;
-                }
-            }
+            collected.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
         }
 
-        assert!(saw_error, "expected UnexpectedEof error when stream aborts during reasoning");
+        assert!(collected.contains("Let me inspect"));
+        let last = collected.trim().rsplit_once("data: ").unwrap().1;
+        let frame: serde_json::Value = serde_json::from_str(last).unwrap();
+        assert_eq!(frame["error"]["code"], "incomplete_stream");
         assert!(!collected.contains("\"finish_reason\":\"stop\""));
         assert!(!collected.contains("data: [DONE]"));
     }
