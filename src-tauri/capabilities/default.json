@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "allow-get-status",
+    "allow-get-daily-quota",
     "allow-open-login-window",
     "allow-ocr-captcha",
     "allow-remember-cas-credentials",

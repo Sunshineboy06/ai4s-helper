@@ -933,6 +933,7 @@ function renderSnapshot(snap) {
   }
 
   renderLogs(snap.logs || []);
+  dailyQuota.update(snap);
 }
 
 function formatTokenCount(n) {

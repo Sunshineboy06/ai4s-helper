@@ -23,6 +23,7 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
                 "get_status",
+                "get_daily_quota",
                 "open_login_window",
                 "ocr_captcha",
                 "remember_cas_credentials",

@@ -467,6 +467,7 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
 
     let request_model = extract_model_from_request_body(&body_bytes);
     let estimated_input_tokens = estimate_input_tokens_from_body(&body_bytes);
+    let (body_bytes, allow_usage) = request_stream_usage(&display_path, body_bytes);
 
     let has_auth_header = incoming_headers.keys().any(|name| {
         let lower = name.as_str().to_ascii_lowercase();
@@ -742,7 +743,8 @@ async fn forward_request(ctx: ProxyCtx, req: Request, upstream_path: String) -> 
             chunk_count: 0,
             flushed: false,
         };
-        let sanitized = SseSanitizerStream::with_telemetry(upstream_resp.bytes_stream(), telemetry);
+        let mut sanitized = SseSanitizerStream::with_telemetry(upstream_resp.bytes_stream(), telemetry);
+        sanitized.allow_usage = allow_usage && status.is_success();
         Body::from_stream(sanitized)
     } else if upstream_resp.content_length().is_some_and(|n| n > 2 * 1024 * 1024) {
         Body::from_stream(upstream_resp.bytes_stream())
@@ -877,7 +879,7 @@ impl StreamTelemetry {
     ) -> LogMetricsUpdate {
         let total_ms = self.started.elapsed().as_millis() as u64;
         let ttft_ms = self.first_token_ms.or(self.upstream_ttft_ms);
-        let has_exact_usage = self.input_tokens.is_some() || self.output_tokens.is_some();
+        let has_exact_usage = self.input_tokens.is_some() && self.output_tokens.is_some();
         let input_tokens = self.input_tokens.or(self.estimated_input_tokens);
         let output_tokens = self.output_tokens.or_else(|| self.estimated_output_tokens());
         let reasoning_tokens = self
@@ -987,7 +989,27 @@ impl StreamTelemetry {
         }
     }
 
+    fn client_usage(&self) -> Option<serde_json::Value> {
+        let input = self.input_tokens.or(self.estimated_input_tokens)?;
+        let output = self.output_tokens.or_else(|| self.estimated_output_tokens())?;
+        let mut usage = json!({
+            "prompt_tokens": input, "completion_tokens": output,
+            "total_tokens": input.checked_add(output)?,
+        });
+        if self.input_tokens.is_none() || self.output_tokens.is_none() {
+            usage["estimated"] = true.into();
+        }
+        if let Some(n) = self.reasoning_tokens {
+            usage["completion_tokens_details"] = json!({"reasoning_tokens": n});
+        }
+        if let Some(n) = self.cached_tokens {
+            usage["prompt_tokens_details"] = json!({"cached_tokens": n});
+        }
+        Some(usage)
+    }
+
     fn absorb_truncated_usage_text(&mut self, raw: &str) {
+        let Some((_, raw)) = raw.split_once("\"usage\"") else { return };
         if self.input_tokens.is_none() {
             self.input_tokens = extract_u64_json_field(raw, "prompt_tokens")
                 .or_else(|| extract_u64_json_field(raw, "input_tokens"));
@@ -1054,6 +1076,9 @@ struct SseSanitizerStream<S> {
     saw_finish_reason: bool,
     saw_done_marker: bool,
     saw_usage: bool,
+    forwarded_usage: bool,
+    allow_usage: bool,
+    recovered_usage: Option<serde_json::Value>,
     saw_content_text: bool,
     saw_reasoning_text: bool,
     saw_anthropic_tool_use: bool,
@@ -1120,6 +1145,9 @@ where
             saw_finish_reason: false,
             saw_done_marker: false,
             saw_usage: false,
+            forwarded_usage: false,
+            allow_usage: true,
+            recovered_usage: None,
             saw_content_text: false,
             saw_reasoning_text: false,
             saw_anthropic_tool_use: false,
@@ -1276,9 +1304,15 @@ where
                 } else {
                     "end_turn"
                 };
-                let delta_ev = format!(
-                    "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{stop_reason}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":0}}}}\n\n"
-                );
+                let mut usage = json!({"output_tokens":0});
+                if let Some(tel) = &self.telemetry {
+                    if let Some(n) = tel.output_tokens.or_else(|| tel.estimated_output_tokens()) {
+                        usage["output_tokens"] = n.into();
+                        if tel.output_tokens.is_none() { usage["estimated"] = true.into(); }
+                    }
+                }
+                let event = json!({"type":"message_delta","delta":{"stop_reason":stop_reason,"stop_sequence":null},"usage":usage});
+                let delta_ev = format!("event: message_delta\ndata: {event}\n\n");
                 self.pending_out.push_back(axum::body::Bytes::from(delta_ev));
                 self.saw_anthropic_message_delta = true;
                 self.repaired_truncation = true;
@@ -1292,40 +1326,12 @@ where
                 self.saw_anthropic_stop = true;
                 self.repaired_truncation = true;
             }
-        } else if self.saw_openai_chunk {
-            if !self.saw_finish_reason {
-                let inferred_reason = if self.saw_tool_calls
-                    || self.hinted_finish_reason.as_deref() == Some("tool_calls")
-                {
-                    "tool_calls"
-                } else {
-                    self.hinted_finish_reason.as_deref().unwrap_or("stop")
-                };
-                let synth = json!({
-                    "id": self.last_id.clone().unwrap_or_else(|| "chatcmpl-hfut-ai4s".to_string()),
-                    "object": "chat.completion.chunk",
-                    "created": self.last_created.unwrap_or_else(|| chrono::Utc::now().timestamp()),
-                    "model": self.last_model.clone().unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-                    "choices": [{
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": inferred_reason
-                    }]
-                });
-                let frame = format!("data: {synth}\n\n");
-                self.pending_out.push_back(axum::body::Bytes::from(frame));
-                self.saw_finish_reason = true;
-                self.repaired_truncation = true;
-                if self.observed_finish_reason.is_none() {
-                    self.observed_finish_reason = Some(inferred_reason.to_string());
-                }
-            }
-            if !self.saw_done_marker {
-                self.pending_out
-                    .push_back(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
-                self.saw_done_marker = true;
-                self.repaired_truncation = true;
-            }
+        } else if self.saw_openai_chunk && !self.saw_done_marker {
+            self.finish_openai();
+            self.pending_out
+                .push_back(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
+            self.saw_done_marker = true;
+            self.repaired_truncation = true;
         }
 
         if let Some(ref mut tel) = self.telemetry {
@@ -1373,6 +1379,51 @@ where
             };
 
             tel.flush_with_outcome(note, finish_reason, finish_label, error_detail);
+        }
+    }
+
+    fn finish_openai(&mut self) {
+        if !self.saw_finish_reason {
+            let inferred_reason = if self.saw_tool_calls
+                || self.hinted_finish_reason.as_deref() == Some("tool_calls")
+            {
+                "tool_calls"
+            } else {
+                self.hinted_finish_reason.as_deref().unwrap_or("stop")
+            };
+            let synth = json!({
+                "id": self.last_id.clone().unwrap_or_else(|| "chatcmpl-hfut-ai4s".to_string()),
+                "object": "chat.completion.chunk",
+                "created": self.last_created.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                "model": self.last_model.clone().unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": inferred_reason
+                }]
+            });
+            let frame = format!("data: {synth}\n\n");
+            self.pending_out.push_back(axum::body::Bytes::from(frame));
+            self.saw_finish_reason = true;
+            self.repaired_truncation = true;
+            if self.observed_finish_reason.is_none() {
+                self.observed_finish_reason = Some(inferred_reason.to_string());
+            }
+        }
+        if self.forwarded_usage || !self.allow_usage { return; }
+        let recovered = self.recovered_usage.take();
+        if recovered.is_some() { self.repaired_truncation = true; }
+        if let Some(usage) = recovered.or_else(|| self.telemetry.as_ref()?.client_usage()) {
+            let frame = json!({
+                "id": self.last_id.as_deref().unwrap_or("chatcmpl-hfut-ai4s"),
+                "object": "chat.completion.chunk",
+                "created": self.last_created.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                "model": self.last_model.as_deref().unwrap_or(DEFAULT_MODEL),
+                "choices": [],
+                "usage": usage,
+            });
+            self.pending_out.push_back(format!("data: {frame}\n\n").into());
+            self.forwarded_usage = true;
         }
     }
 
@@ -1425,6 +1476,11 @@ where
         let trimmed = payload.trim();
 
         if trimmed == "[DONE]" {
+            if self.saw_openai_chunk && !self.saw_done_marker && !self.is_anthropic
+                && !self.saw_responses_event && !self.forwarded_usage && self.allow_usage
+                && (self.recovered_usage.is_some() || self.telemetry.is_some()) {
+                self.finish_openai();
+            }
             self.saw_done_marker = true;
             return Some(b"data: [DONE]\n\n".to_vec());
         }
@@ -1436,6 +1492,13 @@ where
             }
             if trimmed.contains("\"usage\"") {
                 self.saw_usage = true;
+                if self.saw_openai_chunk && !self.forwarded_usage && !self.saw_done_marker
+                    && !self.is_anthropic && !self.saw_responses_event
+                {
+                    if let Some(usage) = recover_chat_usage(trimmed) {
+                        self.recovered_usage = Some(usage);
+                    }
+                }
             }
             if trimmed.contains("\"finish_reason\":\"tool_calls\"")
                 || trimmed.contains("\"finish_reason\": \"tool_calls\"")
@@ -1464,6 +1527,10 @@ where
         };
 
         if let Some(obj) = parsed.as_object() {
+            if obj.get("usage").is_some_and(|v| v["prompt_tokens"].is_u64() && v["completion_tokens"].is_u64()) {
+                self.forwarded_usage = true;
+                self.recovered_usage = None;
+            }
             if obj.get("usage").is_some_and(|v| !v.is_null())
                 || obj
                     .get("message")
@@ -1811,6 +1878,28 @@ fn extract_model_from_request_body(body: &[u8]) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn request_stream_usage(path: &str, bytes: axum::body::Bytes) -> (axum::body::Bytes, bool) {
+    if !path.trim_end_matches('/').ends_with("/chat/completions") {
+        return (bytes, true);
+    }
+    let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (bytes, false);
+    };
+    if body["stream"] != true {
+        return (bytes, false);
+    }
+    if let Some(value) = body.pointer("/stream_options/include_usage") {
+        return (bytes, value != false);
+    }
+    if body["stream_options"].is_null() || body["stream_options"].is_object() {
+        body["stream_options"]["include_usage"] = true.into();
+        if let Ok(encoded) = serde_json::to_vec(&body) {
+            return (encoded.into(), true);
+        }
+    }
+    (bytes, true)
+}
+
 fn estimate_input_tokens_from_body(body: &[u8]) -> Option<u64> {
     if body.is_empty() || body.len() > 8 * 1024 * 1024 {
         return None;
@@ -2020,6 +2109,49 @@ fn compute_tokens_per_sec(
     None
 }
 
+// Only close the JSON at a confirmed member boundary. EOF after digits may
+// mean the VPN cut through a number, even when those digits parse as a u64.
+fn recover_chat_usage(raw: &str) -> Option<serde_json::Value> {
+    let (_, tail) = raw.split_once("\"usage\"")?;
+    let fields = tail.trim_start().strip_prefix(':')?.trim_start().strip_prefix('{')?;
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut boundary = None;
+    for (i, byte) in fields.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted {
+            match byte {
+                b'{' | b'[' => depth += 1,
+                b'}' | b',' if depth == 0 => {
+                    boundary = Some(i);
+                    if byte == b'}' {
+                        break;
+                    }
+                }
+                b'}' | b']' => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+        }
+    }
+    let end = raw.len() - fields.len() + boundary?;
+    let mut prefix = raw[..end].to_owned();
+    prefix.push_str("}}");
+    let mut frame: serde_json::Value = serde_json::from_str(&prefix).ok()?;
+    let mut usage = frame.get_mut("usage")?.take();
+    let input = usage.get("prompt_tokens")?.as_u64()?;
+    let output = usage.get("completion_tokens")?.as_u64()?;
+    if usage.get("total_tokens").is_none() {
+        usage["total_tokens"] = input.checked_add(output)?.into();
+    }
+    Some(usage)
+}
+
 fn extract_u64_json_field(raw: &str, key: &str) -> Option<u64> {
     let needle = format!("\"{key}\"");
     let start = raw.find(&needle)? + needle.len();
@@ -2029,7 +2161,7 @@ fn extract_u64_json_field(raw: &str, key: &str) -> Option<u64> {
         .chars()
         .take_while(|c| c.is_ascii_digit())
         .collect();
-    if digits.is_empty() {
+    if digits.is_empty() || !after_colon[digits.len()..].trim_start().starts_with([',', '}']) {
         None
     } else {
         digits.parse::<u64>().ok()
@@ -2059,6 +2191,22 @@ fn find_sse_event_boundary(buf: &[u8]) -> Option<(usize, usize)> {
 mod sse_tests {
     use super::*;
     use futures_util::stream;
+
+    #[test]
+    fn chat_requests_usage_without_overriding_client_preferences() {
+        let path = "/v1/chat/completions";
+        let (bytes, enabled) = request_stream_usage(path, r#"{"stream":true,"stream_options":{"other":1}}"#.into());
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(enabled);
+        assert_eq!(parsed["stream_options"], json!({"other":1,"include_usage":true}));
+        let raw = r#"{"stream":true,"stream_options":{"include_usage":false}}"#;
+        let (bytes, enabled) = request_stream_usage(path, raw.into());
+        assert!(!enabled);
+        assert_eq!(bytes, raw);
+        for path in ["/v1/messages", "/v1/responses"] {
+            assert_eq!(request_stream_usage(path, raw.into()).0, raw);
+        }
+    }
 
     #[test]
     fn never_replay_ambiguous_generation() {
@@ -2234,10 +2382,54 @@ mod sse_tests {
         assert!(collected.contains("event: message_stop"));
     }
 
+    #[tokio::test]
+    async fn recovers_usage_before_done_once_without_buffering_text() {
+        let first = "data: {\"id\":\"abc\",\"model\":\"m\",\"created\":42,\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+        let tail = r#"data: {"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":31,"completion_tokens":37,"completion_tokens_details":{"reasoning_tokens":25},"time_per_out"#;
+        let normal = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":31,\"completion_tokens\":41,\"total_tokens\":72}}\n\n";
+        for (suffix, total) in [
+            (String::new(), 68),
+            ("\n\ndata: [DONE]\n\n".into(), 68),
+            (format!("\n\n{normal}data: [DONE]\n\n"), 72),
+        ] {
+            let chunks = vec![Ok(first.into()), Ok(tail.into()), Ok(suffix.into())];
+            let mut output = SseSanitizerStream::new(stream::iter(chunks));
+            assert_eq!(output.next().await.unwrap().unwrap(), first);
+            let mut frames = Vec::new();
+            while let Some(item) = output.next().await {
+                frames.push(String::from_utf8(item.unwrap().to_vec()).unwrap());
+            }
+            assert_eq!(frames.pop().unwrap(), "data: [DONE]\n\n");
+            let parsed: Vec<serde_json::Value> = frames.iter().map(|frame| {
+                serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap()
+            }).collect();
+            let usage: Vec<_> = parsed.iter().filter(|v| v.get("usage").is_some()).collect();
+            assert_eq!(usage.len(), 1);
+            assert_eq!(usage[0]["usage"]["total_tokens"], total);
+            if total == 68 {
+                assert_eq!(parsed[0]["choices"][0]["finish_reason"], "stop");
+                assert_eq!(parsed[1]["choices"], json!([]));
+                assert_eq!(parsed[1]["id"], "abc");
+                assert_eq!(parsed[1]["usage"]["completion_tokens_details"]["reasoning_tokens"], 25);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_counts_and_nested_usage() {
+        let cut = r#"{"usage":{"prompt_tokens":31,"completion_tokens":3"#;
+        assert!(recover_chat_usage(cut).is_none());
+        assert!(extract_u64_json_field(cut, "completion_tokens").is_none());
+        assert!(recover_chat_usage(r#"{"delta":{"usage":{"prompt_tokens":31,"completion_tokens":37,"x"#).is_none());
+        let closed = r#"{"usage":{"prompt_tokens":31,"completion_tokens":37,"total_tokens":68}"#;
+        assert_eq!(recover_chat_usage(closed).unwrap()["total_tokens"], 68);
+    }
+
     #[test]
     fn extracts_metrics_from_wrdvpn_truncated_usage_tail() {
         let truncated = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1798197471,"model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":31,"completion_tokens":37,"total_tokens":68,"completion_tokens_details":{"reasoning_tokens":25},"time_to_first_token_ms":350,"time_per_output_t"#;
         assert_eq!(extract_u64_json_field(truncated, "prompt_tokens"), Some(31));
+        assert_eq!(recover_chat_usage(truncated).unwrap()["total_tokens"], 68);
         assert_eq!(extract_u64_json_field(truncated, "completion_tokens"), Some(37));
         assert_eq!(extract_u64_json_field(truncated, "reasoning_tokens"), Some(25));
         assert_eq!(extract_u64_json_field(truncated, "time_to_first_token_ms"), Some(350));

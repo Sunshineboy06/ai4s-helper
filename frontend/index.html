@@ -820,6 +820,18 @@ for chunk in stream:
             <button type="button" class="pill pill-subtle pill-sm" id="clearLogsBtn">清空记录</button>
           </header>
 
+          <section class="glass-card quota-card" aria-label="AI4S 每日额度">
+            <div class="quota-line">
+              <div>今日剩余 Token<strong id="quotaLeft">—</strong></div>
+              <div class="quota-actions">
+                <button class="pill pill-subtle pill-sm" id="quotaLogin">打开平台</button>
+                <button class="pill pill-subtle pill-sm" id="quotaSync">立即校准</button>
+              </div>
+            </div>
+            <progress id="quotaBar" aria-label="今日已用比例" hidden></progress>
+            <div class="quota-line"><span id="quotaUsed"></span><span id="quotaClock"></span></div>
+            <small id="quotaNote" role="status">等待连接 AI4S</small>
+          </section>
           <div class="stats-grid stats-grid-2">
             <div class="glass-card stat-card">
               <span>当前本地代理地址</span>
@@ -935,6 +947,7 @@ for chunk in stream:
     </div>
   </dialog>
 
+  <script src="quota.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

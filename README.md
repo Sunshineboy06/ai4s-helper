@@ -46,7 +46,7 @@
 {
   "app": "hfut-ai4s-helper",
   "name": "合肥工业大学AI4S使用助手",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "pid": 29176,
   "port": 8787,
   "base_url": "http://127.0.0.1:8787/v1",

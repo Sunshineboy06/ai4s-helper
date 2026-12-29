@@ -1,5 +1,6 @@
 mod ocr;
 mod proxy;
+mod quota;
 mod state;
 mod updater;
 mod vault;
@@ -1106,8 +1107,37 @@ fn start_keepalive_loop(app: AppHandle, state: SharedState) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Tauri panics before setup when automatic WebView creation fails.
+    // Create it in setup on Windows so a busy profile can be retried safely.
+    #[cfg(windows)]
+    { context.config_mut().app.windows[0].create = false; }
     let app = tauri::Builder::default()
         .setup(|app| {
+            #[cfg(windows)]
+            {
+                let config = &app.config().app.windows[0];
+                if let Err(err) = WebviewWindowBuilder::from_config(app, config)?.build() {
+                    let root = app.path().app_local_data_dir()?;
+                    let _ = std::fs::create_dir_all(&root);
+                    let message = err.to_string();
+                    let _ = std::fs::write(root.join("startup-error.log"), &message);
+                    // Restart with a process-local profile so login, platform and
+                    // the main window all share the same WebView2 cookie store.
+                    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none()
+                        && (message.contains("0x800700AA") || message.contains("0x8000FFFF"))
+                    {
+                        let recovery = root.join("WebView-Recovery");
+                        std::fs::create_dir_all(&recovery)?;
+                        Command::new(std::env::current_exe()?)
+                            .env("WEBVIEW2_USER_DATA_FOLDER", recovery)
+                            .spawn()?;
+                        app.handle().exit(0);
+                        return Ok(());
+                    }
+                    return Err(err.into());
+                }
+            }
             let config_dir = app
                 .path()
                 .app_config_dir()
@@ -1194,6 +1224,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status,
+            quota::get_daily_quota,
             open_login_window,
             ocr_captcha,
             remember_cas_credentials,
@@ -1218,7 +1249,7 @@ pub fn run() {
             logout_session,
             clear_logs
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
